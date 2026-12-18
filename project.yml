@@ -1,0 +1,36 @@
+# Projet Xcode généré par XcodeGen (`xcodegen generate`).
+name: RetroBitchat
+options:
+  bundleIdPrefix: io.github.ade1992
+  deploymentTarget:
+    iOS: "12.0"
+packages:
+  BitchatCore:
+    path: Packages/BitchatCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  RetroBitchat:
+    type: application
+    platform: iOS
+    deploymentTarget: "12.0"
+    sources:
+      - App/Sources
+      - path: App/Resources
+        excludes: ["Info.plist"]
+    dependencies:
+      - package: BitchatCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.ade1992.retrobitchat
+        INFOPLIST_FILE: App/Resources/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ARCHS: arm64
+        ONLY_ACTIVE_ARCH: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: NO
