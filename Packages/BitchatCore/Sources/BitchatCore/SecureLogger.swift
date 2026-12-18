@@ -11,26 +11,41 @@ import os.log
 
 enum SecureLogger {
     enum Category: String {
-        case security, session, noise, encryption, keychain, mesh, sync
+        case general, security, session, noise, encryption, keychain, mesh, sync
 
         var log: OSLog { OSLog(subsystem: "retrobitchat.core", category: rawValue) }
     }
 
-    static func debug(_ message: @autoclosure () -> String, category: Category) {
+    static func debug(_ message: @autoclosure () -> String, category: Category = .general) {
         #if DEBUG
         os_log("%{public}@", log: category.log, type: .debug, message())
         #endif
     }
 
-    static func info(_ message: @autoclosure () -> String, category: Category) {
+    static func info(_ message: @autoclosure () -> String, category: Category = .general) {
         os_log("%{public}@", log: category.log, type: .info, message())
     }
 
-    static func warning(_ message: @autoclosure () -> String, category: Category) {
+    static func warning(_ message: @autoclosure () -> String, category: Category = .general) {
         os_log("%{public}@", log: category.log, type: .default, message())
     }
 
-    static func error(_ message: @autoclosure () -> String, category: Category) {
+    /// Événements de sécurité (même forme que BitLogger en amont).
+    enum SecurityEvent {
+        case authenticationFailed(peerID: String)
+
+        var message: String {
+            switch self {
+            case .authenticationFailed(let peerID): return "Échec d'authentification (\(peerID))"
+            }
+        }
+    }
+
+    static func error(_ event: SecurityEvent) {
+        error(event.message, category: .security)
+    }
+
+    static func error(_ message: @autoclosure () -> String, category: Category = .general) {
         os_log("%{public}@", log: category.log, type: .error, message())
     }
 }

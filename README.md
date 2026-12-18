@@ -45,7 +45,7 @@ Hors périmètre : notifications push (pas d'APNs hors App Store), Tor, Wi-Fi Aw
 
 ## Structure
 
-- `Packages/BitchatCore` : couche protocole, portée depuis `BitFoundation` (bitchat amont). Aucune dépendance iOS 13+ (CryptoKit remplacé par CommonCrypto).
+- `Packages/BitchatCore` : couche protocole et Noise, portés depuis bitchat. Aucune dépendance iOS 13+ : crypto via [Monocypher](https://monocypher.org) (C, BSD-2/CC0, compilé depuis les sources) et CommonCrypto.
 - `App/` : application UIKit (cible iOS 12).
 - `docs/` : vecteurs de test officiels du format filaire.
 - `project.yml` : projet Xcode généré par [XcodeGen](https://github.com/yonaskolb/XcodeGen).
