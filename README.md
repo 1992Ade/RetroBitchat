@@ -1,6 +1,6 @@
 # RetroBitchat
 
-Client **compatible [bitchat](https://github.com/permissionlesstech/bitchat)** pour les anciens iPhone : **iOS 12 et plus**.
+Client **compatible [bitchat](https://github.com/permissionlesstech/bitchat)** pour les anciens iPhone : **iOS 12.2 et plus**.
 
 Il est pensé pour la communication ponctuelle en situation de crise, quand Internet est coupé. Les messages passent de téléphone en téléphone par Bluetooth (mesh, jusqu'à 7 sauts), et RetroBitchat parle avec les utilisateurs du bitchat officiel (iOS et Android).
 
@@ -12,7 +12,7 @@ Une seule `.ipa` pour tous :
 
 | Appareil | Méthode |
 |---|---|
-| iOS 12–13 jailbreaké | AppSync Unified |
+| iOS 12.2–13 jailbreaké | AppSync Unified |
 | iOS 14.0 – 17.0 | TrollStore |
 | iOS 17.1 et plus | utiliser le bitchat officiel de l'App Store, compatible avec RetroBitchat |
 

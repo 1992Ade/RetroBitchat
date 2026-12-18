@@ -10,7 +10,7 @@ import PackageDescription
 let package = Package(
     name: "BitchatCore",
     platforms: [
-        .iOS(.v12),
+        .iOS("12.2"),  // runtime Swift intégré à iOS à partir de 12.2
         // Les tests tournent sur l'hôte macOS de la CI (Swift Testing).
         .macOS(.v10_15)
     ],
