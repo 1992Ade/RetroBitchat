@@ -39,6 +39,12 @@
 	<string>RetroBitchat utilise le Bluetooth pour échanger des messages avec les appareils proches, sans Internet.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>RetroBitchat utilise le Bluetooth pour échanger des messages avec les appareils proches, sans Internet.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Pour enregistrer des messages vocaux envoyés aux appareils proches.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Pour prendre une photo à envoyer aux appareils proches.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Pour choisir une photo à envoyer aux appareils proches.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Votre position sert uniquement à choisir un canal de discussion local (geohash). Elle n'est jamais envoyée telle quelle.</string>
 	<key>UISupportedInterfaceOrientations</key>

@@ -82,6 +82,9 @@ final class MeshService: NSObject {
     /// Conversations privées, par identifiant de pair.
     private(set) var conversations: [String: [MeshPrivateMessage]] = [:]
     private(set) var unreadPeers: Set<String> = []
+    /// Fichiers (photos, vocaux) du salon public et des conversations privées.
+    private(set) var publicFiles: [MeshFile] = []
+    private(set) var privateFiles: [String: [MeshFile]] = [:]
 
     private override init() {
         super.init()
@@ -187,6 +190,29 @@ final class MeshService: NSObject {
         NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
     }
 
+    func sendFile(_ data: Data, fileName: String, mimeType: String, to peerID: PeerID?) {
+        transport.queue.async {
+            let file = peerID.map { self.engine.sendPrivateFile(data, fileName: fileName, mimeType: mimeType, to: $0) }
+                ?? self.engine.sendPublicFile(data, fileName: fileName, mimeType: mimeType)
+            guard let sent = file else { return }
+            DispatchQueue.main.async { self.appendFile(sent) }
+        }
+    }
+
+    private func appendFile(_ file: MeshFile) {
+        _ = MediaStore.save(file)
+        if let peer = file.privatePeer {
+            privateFiles[peer.id, default: []].append(file)
+            if !file.isOwn { unreadPeers.insert(peer.id) }
+            NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
+        } else {
+            guard !publicFiles.contains(where: { $0.id == file.id }) else { return }
+            publicFiles.append(file)
+            if publicFiles.count > 100 { publicFiles.removeFirst(publicFiles.count - 100) }
+            NotificationCenter.default.post(name: .meshMessagesChanged, object: nil)
+        }
+    }
+
     func setNickname(_ newValue: String) {
         let cleaned = String(newValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
         guard !cleaned.isEmpty else { return }
@@ -261,6 +287,8 @@ extension MeshService: MeshEngineDelegate {
             DispatchQueue.main.async { self.appendPrivate(message) }
         case .deliveryUpdate(let id, let peerID, let state):
             DispatchQueue.main.async { self.updateDelivery(id, peerID: peerID, state: state) }
+        case .file(let file):
+            DispatchQueue.main.async { self.appendFile(file) }
         case .sessionEstablished:
             break
         case .peerUpdated, .peerLeft:

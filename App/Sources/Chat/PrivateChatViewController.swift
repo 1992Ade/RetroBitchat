@@ -29,8 +29,13 @@ final class PrivateChatViewController: UIViewController {
     override var canBecomeFirstResponder: Bool { true }
     override var inputAccessoryView: UIView? { inputBar }
 
-    private var messages: [MeshPrivateMessage] {
-        MeshService.shared.conversations[peerID.id] ?? []
+    private var rows: [ChatRow] = []
+
+    private func rebuildRows() {
+        let mesh = MeshService.shared
+        rows = ((mesh.conversations[peerID.id] ?? []).map { ChatRow.privateText($0) }
+                + (mesh.privateFiles[peerID.id] ?? []).map { ChatRow.file($0) })
+            .sorted { $0.date < $1.date }
     }
 
     override func viewDidLoad() {
@@ -40,6 +45,7 @@ final class PrivateChatViewController: UIViewController {
 
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.dataSource = self
+        tableView.delegate = self
         tableView.separatorStyle = .none
         tableView.keyboardDismissMode = .interactive
         tableView.estimatedRowHeight = 44
@@ -62,6 +68,13 @@ final class PrivateChatViewController: UIViewController {
             }
             MeshService.shared.sendPrivateMessage(text, to: peer)
         }
+        inputBar.onAttach = { [weak self] source in
+            guard let self = self else { return }
+            AttachmentFlow(host: self) { data, name, mime in
+                MeshService.shared.sendFile(data, fileName: name, mimeType: mime, to: peer)
+            }.present(from: source)
+        }
+        rebuildRows()
 
         NotificationCenter.default.addObserver(self, selector: #selector(changed),
                                                name: .meshPrivateChanged, object: nil)
@@ -77,6 +90,7 @@ final class PrivateChatViewController: UIViewController {
     }
 
     @objc private func changed() {
+        rebuildRows()
         tableView.reloadData()
         scrollToBottom(animated: true)
         if viewIfLoaded?.window != nil { MeshService.shared.markConversationRead(peerID) }
@@ -91,8 +105,8 @@ final class PrivateChatViewController: UIViewController {
     }
 
     private func scrollToBottom(animated: Bool) {
-        guard !messages.isEmpty else { return }
-        tableView.scrollToRow(at: IndexPath(row: messages.count - 1, section: 0), at: .bottom, animated: animated)
+        guard !rows.isEmpty else { return }
+        tableView.scrollToRow(at: IndexPath(row: rows.count - 1, section: 0), at: .bottom, animated: animated)
     }
 
     private func showTooLong() {
@@ -115,17 +129,29 @@ final class PrivateChatViewController: UIViewController {
     }
 }
 
-extension PrivateChatViewController: UITableViewDataSource {
+extension PrivateChatViewController: UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        messages.count
+        rows.count
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: MessageCell.reuseID, for: indexPath) as! MessageCell
-        let m = messages[indexPath.row]
-        cell.configure(sender: m.isOwn ? MeshService.shared.nickname : m.peerNickname,
-                       text: m.text, time: timeFormatter.string(from: m.timestamp),
-                       isOwn: m.isOwn, suffix: m.isOwn ? Self.label(for: m.state) : nil)
+        switch rows[indexPath.row] {
+        case .privateText(let m):
+            cell.configure(sender: m.isOwn ? MeshService.shared.nickname : m.peerNickname,
+                           text: m.text, time: timeFormatter.string(from: m.timestamp),
+                           isOwn: m.isOwn, suffix: m.isOwn ? Self.label(for: m.state) : nil)
+        case .file(let f):
+            cell.configure(sender: f.isOwn ? MeshService.shared.nickname : f.senderNickname,
+                           text: MediaStore.describe(f), time: timeFormatter.string(from: f.timestamp),
+                           isOwn: f.isOwn, suffix: nil)
+        case .publicText: break
+        }
         return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        if case .file(let f) = rows[indexPath.row] { MediaPresenter.open(f, from: self) }
     }
 }

@@ -43,6 +43,7 @@ enum Capabilities {
         // Palier iOS 12 : le cœur de la communication de crise.
         list.append(Capability(title: "Mesh Bluetooth (chat public, relais)", minimumOS: "12.2", state: .active))
         list.append(Capability(title: "Messages privés chiffrés (Noise)", minimumOS: "12.2", state: .active))
+        list.append(Capability(title: "Photos et messages vocaux", minimumOS: "12.2", state: .active))
         list.append(Capability(title: "Rattrapage des messages (sync, courrier)", minimumOS: "12.2", state: .active))
         list.append(Capability(title: "Mode relais seul / économie batterie", minimumOS: "12.2", state: .active))
         list.append(Capability(title: "Canaux geohash et DMs Nostr", minimumOS: "12.2", state: .active))

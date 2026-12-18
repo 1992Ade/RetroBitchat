@@ -9,6 +9,21 @@
 import UIKit
 import BitchatCore
 
+/// Élément d'un fil de discussion : texte ou fichier.
+enum ChatRow {
+    case publicText(MeshPublicMessage)
+    case privateText(MeshPrivateMessage)
+    case file(MeshFile)
+
+    var date: Date {
+        switch self {
+        case .publicText(let m): return m.timestamp
+        case .privateText(let m): return m.timestamp
+        case .file(let f): return f.timestamp
+        }
+    }
+}
+
 final class PublicChatViewController: UIViewController {
 
     private let tableView = UITableView(frame: .zero, style: .plain)
@@ -22,6 +37,14 @@ final class PublicChatViewController: UIViewController {
 
     override var canBecomeFirstResponder: Bool { true }
     override var inputAccessoryView: UIView? { inputBar }
+
+    private var rows: [ChatRow] = []
+
+    private func rebuildRows() {
+        let mesh = MeshService.shared
+        rows = (mesh.messages.map { ChatRow.publicText($0) } + mesh.publicFiles.map { ChatRow.file($0) })
+            .sorted { $0.date < $1.date }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -44,6 +67,7 @@ final class PublicChatViewController: UIViewController {
 
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.dataSource = self
+        tableView.delegate = self
         tableView.separatorStyle = .none
         tableView.keyboardDismissMode = .interactive
         tableView.estimatedRowHeight = 44
@@ -63,6 +87,12 @@ final class PublicChatViewController: UIViewController {
         ])
 
         inputBar.onSend = { text in MeshService.shared.sendPublicMessage(text) }
+        inputBar.onAttach = { [weak self] source in
+            guard let self = self else { return }
+            AttachmentFlow(host: self) { data, name, mime in
+                MeshService.shared.sendFile(data, fileName: name, mimeType: mime, to: nil)
+            }.present(from: source)
+        }
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(messagesChanged), name: .meshMessagesChanged, object: nil)
@@ -78,6 +108,7 @@ final class PublicChatViewController: UIViewController {
     }
 
     @objc private func messagesChanged() {
+        rebuildRows()
         tableView.reloadData()
         scrollToBottom(animated: true)
     }
@@ -105,7 +136,7 @@ final class PublicChatViewController: UIViewController {
     }
 
     private func scrollToBottom(animated: Bool) {
-        let count = MeshService.shared.messages.count
+        let count = rows.count
         guard count > 0 else { return }
         tableView.scrollToRow(at: IndexPath(row: count - 1, section: 0), at: .bottom, animated: animated)
     }
@@ -123,16 +154,27 @@ final class PublicChatViewController: UIViewController {
     }
 }
 
-extension PublicChatViewController: UITableViewDataSource {
+extension PublicChatViewController: UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        MeshService.shared.messages.count
+        rows.count
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: MessageCell.reuseID, for: indexPath) as! MessageCell
-        let message = MeshService.shared.messages[indexPath.row]
-        cell.configure(with: message, time: timeFormatter.string(from: message.timestamp))
+        switch rows[indexPath.row] {
+        case .publicText(let message):
+            cell.configure(with: message, time: timeFormatter.string(from: message.timestamp))
+        case .file(let f):
+            cell.configure(sender: f.senderNickname, text: MediaStore.describe(f),
+                           time: timeFormatter.string(from: f.timestamp), isOwn: f.isOwn, suffix: nil)
+        case .privateText: break
+        }
         return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        if case .file(let f) = rows[indexPath.row] { MediaPresenter.open(f, from: self) }
     }
 }
 
@@ -184,7 +226,11 @@ final class MessageCell: UITableViewCell {
 
 final class ChatInputBar: UIView, UITextFieldDelegate {
     var onSend: ((String) -> Void)?
+    var onAttach: ((UIView) -> Void)? {
+        didSet { attachButton.isHidden = onAttach == nil }
+    }
     let field = UITextField()
+    private let attachButton = UIButton(type: .system)
     private let button = UIButton(type: .system)
 
     override init(frame: CGRect) {
@@ -204,10 +250,21 @@ final class ChatInputBar: UIView, UITextFieldDelegate {
         button.translatesAutoresizingMaskIntoConstraints = false
         button.setContentHuggingPriority(.required, for: .horizontal)
 
+        attachButton.setTitle("＋", for: .normal)
+        attachButton.titleLabel?.font = .boldSystemFont(ofSize: 24)
+        attachButton.isHidden = true
+        attachButton.translatesAutoresizingMaskIntoConstraints = false
+        attachButton.setContentHuggingPriority(.required, for: .horizontal)
+        attachButton.addTarget(self, action: #selector(attach), for: .touchUpInside)
+
+        addSubview(attachButton)
         addSubview(field)
         addSubview(button)
         NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+            attachButton.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+            attachButton.centerYAnchor.constraint(equalTo: field.centerYAnchor),
+            attachButton.widthAnchor.constraint(equalToConstant: 32),
+            field.leadingAnchor.constraint(equalTo: attachButton.trailingAnchor, constant: 4),
             field.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             field.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8),
             button.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 8),
@@ -223,6 +280,10 @@ final class ChatInputBar: UIView, UITextFieldDelegate {
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         send()
         return false
+    }
+
+    @objc private func attach() {
+        onAttach?(attachButton)
     }
 
     @objc private func send() {
