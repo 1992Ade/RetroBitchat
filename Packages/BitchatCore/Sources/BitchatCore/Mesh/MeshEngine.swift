@@ -176,7 +176,8 @@ public final class MeshEngine {
 
         switch MessageType(rawValue: packet.type) {
         case .requestSync?:
-            if depth == 0 { handleSyncRequest(packet, from: link, now: now) }
+            // TTL 0 : vient forcément d'un voisin direct, même si elle est arrivée fragmentée.
+            handleSyncRequest(packet, from: link, now: now)
         case .fragment?:
             if relay { syncStore.record(packet, now: now) }
             if depth < 2, let whole = assembler.add(packet, now: now),
