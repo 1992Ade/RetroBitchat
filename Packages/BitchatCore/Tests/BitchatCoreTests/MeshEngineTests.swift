@@ -1,0 +1,228 @@
+//
+// MeshEngineTests.swift
+// BitchatCoreTests (RetroBitchat)
+//
+// Réseau simulé, sans Bluetooth : des nœuds MeshEngine reliés par des liens
+// qui n'acceptent que `linkLimit` octets par trame (182 ≈ MTU d'un iPhone 5s),
+// ce qui force la fragmentation.
+//
+
+import Foundation
+import Testing
+@testable import BitchatCore
+
+private final class SimNetwork {
+    final class Node: MeshEngineDelegate {
+        let name: String
+        let engine: MeshEngine
+        weak var network: SimNetwork?
+        var events: [MeshEvent] = []
+
+        init(_ name: String) {
+            self.name = name
+            self.engine = MeshEngine(identity: MeshIdentity(nickname: name))
+            engine.delegate = self
+        }
+
+        func meshEngine(_ engine: MeshEngine, broadcast packet: BitchatPacket,
+                        excluding link: MeshLinkID?, delayMs: Int) {
+            network?.transmit(from: self, packet: packet, excluding: link)
+        }
+
+        func meshEngine(_ engine: MeshEngine, didProduce event: MeshEvent) {
+            events.append(event)
+        }
+
+        var messages: [MeshPublicMessage] {
+            events.compactMap { if case .publicMessage(let m) = $0 { return m } else { return nil } }
+        }
+    }
+
+    let linkLimit: Int
+    var nodes: [String: Node] = [:]
+    var links: Set<String> = []
+    private var queue: [(to: Node, data: Data, link: String)] = []
+    private(set) var framesSent = 0
+    private(set) var maxFrameSize = 0
+
+    init(linkLimit: Int) { self.linkLimit = linkLimit }
+
+    @discardableResult
+    func add(_ name: String) -> Node {
+        let node = Node(name)
+        node.network = self
+        nodes[name] = node
+        return node
+    }
+
+    func connect(_ a: String, _ b: String) {
+        links.insert([a, b].sorted().joined(separator: "|"))
+        for n in [a, b] { nodes[n]?.engine.directLinkCount = neighbours(of: n).count }
+    }
+
+    func neighbours(of name: String) -> [String] {
+        links.compactMap { link in
+            let parts = link.split(separator: "|").map(String.init)
+            if parts[0] == name { return parts[1] }
+            if parts[1] == name { return parts[0] }
+            return nil
+        }
+    }
+
+    func transmit(from node: Node, packet: BitchatPacket, excluding: MeshLinkID?) {
+        let frames = MeshFraming.frames(for: packet, linkLimit: linkLimit)
+        for neighbour in neighbours(of: node.name) where neighbour != excluding {
+            guard let target = nodes[neighbour] else { continue }
+            for f in frames {
+                framesSent += 1
+                maxFrameSize = max(maxFrameSize, f.count)
+                queue.append((target, f, node.name))
+            }
+        }
+    }
+
+    /// Livre toutes les trames en attente (y compris celles produites par les relais).
+    func run() {
+        var guardCount = 0
+        while !queue.isEmpty && guardCount < 100_000 {
+            let item = queue.removeFirst()
+            item.to.engine.receive(item.data, from: item.link)
+            guardCount += 1
+        }
+    }
+}
+
+struct MeshEngineTests {
+
+    @Test func announceThenPublicMessageAcrossDirectLink() throws {
+        let net = SimNetwork(linkLimit: 512)
+        let a = net.add("alice"), b = net.add("bob")
+        net.connect("alice", "bob")
+
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        #expect(a.engine.knownPeers.map(\.nickname) == ["bob"])
+        #expect(b.engine.knownPeers.map(\.nickname) == ["alice"])
+        #expect(b.engine.knownPeers.first?.peerID == a.engine.identity.peerID)
+
+        let sent = try #require(a.engine.sendPublicMessage("  bonjour le mesh  "))
+        #expect(sent.text == "bonjour le mesh" && sent.isOwn)
+        net.run()
+        #expect(b.messages.map(\.text) == ["bonjour le mesh"])
+        #expect(b.messages.first?.senderNickname == "alice")
+        #expect(a.messages.isEmpty)  // pas d'écho de son propre message
+    }
+
+    @Test func relayCarriesMessagesOverMultipleHopsWithSmallMTU() throws {
+        // A — B — C : A et C ne se voient pas directement ; liens de 182 octets.
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B"), c = net.add("C")
+        net.connect("A", "B"); net.connect("B", "C")
+
+        for n in [a, b, c] { n.engine.sendAnnounce() }
+        net.run()
+        #expect(Set(c.engine.knownPeers.map(\.nickname)) == ["A", "B"])
+        #expect(Set(a.engine.knownPeers.map(\.nickname)) == ["B", "C"])
+
+        let long = String(repeating: "Point de rendez-vous : gymnase municipal. ", count: 20)
+        _ = try #require(a.engine.sendPublicMessage(long))
+        net.run()
+
+        #expect(c.messages.count == 1)                       // reçu une seule fois (déduplication)
+        #expect(c.messages.first?.text == long.trimmingCharacters(in: .whitespaces))
+        #expect(c.messages.first?.senderNickname == "A")
+        #expect(b.messages.count == 1)
+        #expect(net.maxFrameSize <= 182)                     // tout a été fragmenté à la bonne taille
+    }
+
+    @Test func messageFromUnknownPeerIsIgnored() throws {
+        let net = SimNetwork(linkLimit: 512)
+        let a = net.add("alice"), b = net.add("bob")
+        net.connect("alice", "bob")
+        // Pas d'announce : bob ne connaît pas alice, donc ne peut pas vérifier la signature.
+        _ = a.engine.sendPublicMessage("qui suis-je ?")
+        net.run()
+        #expect(b.messages.isEmpty)
+    }
+
+    @Test func forgedSignatureIsRejected() throws {
+        let alice = MeshEngine(identity: MeshIdentity(nickname: "alice"))
+        let bobNode = SimNetwork.Node("bob")
+        let mallory = MeshIdentity(nickname: "mallory")
+
+        // Bob apprend l'announce authentique d'alice.
+        let collector = Collector()
+        alice.delegate = collector
+        alice.sendAnnounce()
+        for p in collector.packets { bobNode.engine.receive(try #require(p.toBinaryData()), from: "l") }
+        #expect(bobNode.engine.knownPeers.count == 1)
+
+        // Mallory forge un message « d'alice » signé avec sa propre clé.
+        var forged = BitchatPacket(type: MessageType.message.rawValue,
+                                   senderID: alice.identity.peerIDData, recipientID: nil,
+                                   timestamp: UInt64(Date().timeIntervalSince1970 * 1000),
+                                   payload: Data("faux".utf8), signature: nil, ttl: 7)
+        forged = try #require(mallory.sign(forged))
+        bobNode.engine.receive(try #require(forged.toBinaryData()), from: "l")
+        #expect(bobNode.messages.isEmpty)
+    }
+
+    @Test func announceWithMismatchedPeerIDIsRejected() throws {
+        let real = MeshIdentity(nickname: "real")
+        let other = MeshIdentity(nickname: "other")
+        let payload = try #require(AnnouncementPacket(nickname: "imposteur", noisePublicKey: other.noisePublicKey,
+                                                      signingPublicKey: real.signingPublicKey,
+                                                      directNeighbors: nil).encode())
+        let packet = try #require(real.sign(BitchatPacket(type: MessageType.announce.rawValue,
+                                                         senderID: real.peerIDData, recipientID: nil,
+                                                         timestamp: 1, payload: payload,
+                                                         signature: nil, ttl: 7)))
+        let node = SimNetwork.Node("bob")
+        node.engine.receive(try #require(packet.toBinaryData()), from: "l")
+        #expect(node.engine.knownPeers.isEmpty)
+    }
+
+    @Test func leaveRemovesPeer() throws {
+        let net = SimNetwork(linkLimit: 512)
+        let a = net.add("alice"), b = net.add("bob")
+        net.connect("alice", "bob")
+        a.engine.sendAnnounce(); net.run()
+        #expect(b.engine.knownPeers.count == 1)
+        a.engine.sendLeave(); net.run()
+        #expect(b.engine.knownPeers.isEmpty)
+        #expect(b.events.contains(.peerLeft(a.engine.identity.peerID)))
+    }
+
+    @Test func ed25519MatchesRFC8032() throws {
+        // RFC 8032 §7.1, test 1 (message vide)
+        let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)
+        #expect(key.publicKey.rawRepresentation == Data(hexString: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")!)
+        let sig = key.signature(for: Data())
+        #expect(sig == Data(hexString: "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")!)
+        #expect(key.publicKey.isValidSignature(sig, for: Data()))
+        #expect(!key.publicKey.isValidSignature(sig, for: Data([0])))
+    }
+
+    @Test func fragmentsReassembleInAnyOrder() throws {
+        let id = MeshIdentity(nickname: "x")
+        let packet = try #require(id.sign(BitchatPacket(type: MessageType.message.rawValue,
+                                                       senderID: id.peerIDData, recipientID: nil,
+                                                       timestamp: 42, payload: Data(repeating: 0x41, count: 1500),
+                                                       signature: nil, ttl: 7)))
+        let whole = try #require(packet.toBinaryData(padding: true))
+        let fragments = MeshFraming.fragmentPackets(for: packet, encoded: whole, chunkSize: 100)
+        #expect(fragments.count > 3)
+        let assembler = FragmentAssembler()
+        var result: Data?
+        for f in fragments.reversed() { result = assembler.add(f) ?? result }
+        #expect(result == whole)
+        #expect(assembler.pendingCount == 0)
+    }
+}
+
+private final class Collector: MeshEngineDelegate {
+    var packets: [BitchatPacket] = []
+    func meshEngine(_ engine: MeshEngine, broadcast packet: BitchatPacket, excluding link: MeshLinkID?, delayMs: Int) {
+        packets.append(packet)
+    }
+    func meshEngine(_ engine: MeshEngine, didProduce event: MeshEvent) {}
+}
