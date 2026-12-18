@@ -27,25 +27,7 @@ struct PrivateMessagePacket {
         content.utf8.count <= maxContentUTF8Bytes
     }
 
-    /// Returns `true` when `content` is a standalone `[bitchat-media:v1:...]`
-    /// encrypted remote media marker eligible for `0x02` encoding over Nostr
-    /// (`bitchat1:`). Plain text DMs stay on legacy `0x01` (255 bytes) so older
-    /// clients never silently drop long text messages.
-    static func allowsExtendedEncodingOverNostr(_ content: String) -> Bool {
-        EncryptedRemoteMedia.parseMarker(from: content) != nil
-    }
-
-    /// Returns `true` when `content` can be encoded for Nostr (`bitchat1:`):
-    /// either within the legacy 255-byte `0x01` limit or as a valid encrypted
-    /// remote media marker within `maxExtendedContentUTF8Bytes`.
-    static func contentFitsOnNostrWire(_ content: String) -> Bool {
-        let byteCount = content.utf8.count
-        if byteCount <= maxContentUTF8Bytes {
-            return true
-        }
-        return allowsExtendedEncodingOverNostr(content)
-            && byteCount <= maxExtendedContentUTF8Bytes
-    }
+    // (Les règles d'encodage étendu Nostr arriveront avec la phase Nostr.)
 
     let messageID: String
     let content: String
