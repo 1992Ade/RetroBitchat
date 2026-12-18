@@ -26,9 +26,29 @@ let package = Package(
             path: "Sources/CMonocypher",
             exclude: ["LICENCE.md", "VERSION"]
         ),
+        // libsecp256k1 v0.7.1 (MIT), vendorisé comme dans bitchat : Schnorr (BIP-340) et ECDH pour Nostr.
+        .target(
+            name: "CLibSecp256k1",
+            path: "Sources/CLibSecp256k1",
+            exclude: ["COPYING", "PROVENANCE.md"],
+            sources: [
+                "secp256k1_wrapper.c",
+                "src/precomputed_ecmult.c",
+                "src/precomputed_ecmult_gen.c"
+            ],
+            publicHeadersPath: "include",
+            cSettings: [
+                .define("ECMULT_WINDOW_SIZE", to: "8"),
+                .define("COMB_BLOCKS", to: "2"),
+                .define("COMB_TEETH", to: "5"),
+                .define("ENABLE_MODULE_EXTRAKEYS"),
+                .define("ENABLE_MODULE_SCHNORRSIG"),
+                .define("ENABLE_MODULE_ECDH")
+            ]
+        ),
         .target(
             name: "BitchatCore",
-            dependencies: ["CMonocypher"],
+            dependencies: ["CMonocypher", "CLibSecp256k1"],
             path: "Sources/BitchatCore"
         ),
         .testTarget(
