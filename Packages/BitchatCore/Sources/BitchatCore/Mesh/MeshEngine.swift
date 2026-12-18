@@ -70,6 +70,8 @@ public protocol MeshEngineDelegate: AnyObject {
     func meshEngine(_ engine: MeshEngine, broadcast packet: BitchatPacket,
                     excluding link: MeshLinkID?, delayMs: Int)
     func meshEngine(_ engine: MeshEngine, didProduce event: MeshEvent)
+    /// Envoyer `packet` sur un seul lien (réponses de synchronisation).
+    func meshEngine(_ engine: MeshEngine, send packet: BitchatPacket, to link: MeshLinkID)
 }
 
 public final class MeshEngine {
@@ -92,6 +94,11 @@ public final class MeshEngine {
     // Messages privés
     var sessions: [String: NoisePeerSession] = [:]
     var pendingPrivate: [String: [(id: String, payload: Data)]] = [:]
+
+    // Synchronisation
+    var syncStore = SyncStore()
+    var lastSyncRequest: [Int: Date] = [:]
+    var syncResponses: [MeshLinkID: [Date]] = [:]
 
     public init(identity: MeshIdentity) {
         self.identity = identity
@@ -144,6 +151,7 @@ public final class MeshEngine {
             ttl: RelayPolicy.maxTTL)
         guard let signed = identity.sign(base) else { return nil }
         markSeen(Self.messageID(for: signed), now: now)
+        syncStore.record(signed, now: now)
         delegate?.meshEngine(self, broadcast: signed, excluding: nil, delayMs: 0)
         return signed
     }
@@ -167,16 +175,19 @@ public final class MeshEngine {
         let recipientIsSelf = packet.recipientID == identity.peerIDData
 
         switch MessageType(rawValue: packet.type) {
+        case .requestSync?:
+            if depth == 0 { handleSyncRequest(packet, from: link, now: now) }
         case .fragment?:
+            if relay { syncStore.record(packet, now: now) }
             if depth < 2, let whole = assembler.add(packet, now: now),
                let inner = BinaryProtocol.decode(whole) {
                 // On relaie les fragments eux-mêmes, pas le paquet réassemblé.
                 handle(inner, from: link, now: now, depth: depth + 1, relay: false)
             }
         case .announce?:
-            handleAnnounce(packet, now: now)
+            if handleAnnounce(packet, now: now) { syncStore.record(packet, now: now) }
         case .message?:
-            handlePublicMessage(packet)
+            if handlePublicMessage(packet) { syncStore.record(packet, now: now) }
         case .leave?:
             handleLeave(packet)
         case .noiseHandshake? where recipientIsSelf:
@@ -196,17 +207,18 @@ public final class MeshEngine {
         delegate?.meshEngine(self, broadcast: forwarded, excluding: link, delayMs: decision.delayMs)
     }
 
-    private func handleAnnounce(_ packet: BitchatPacket, now: Date) {
+    @discardableResult
+    private func handleAnnounce(_ packet: BitchatPacket, now: Date) -> Bool {
         guard let announce = AnnouncementPacket.decode(from: packet.payload),
               announce.noisePublicKey.count == 32,
               // L'identifiant doit découler de la clé Noise annoncée.
               case let claimed = PeerID(hexData: packet.senderID),
               PeerID(publicKey: announce.noisePublicKey).id == claimed.id,
-              verify(packet, signingKey: announce.signingPublicKey) else { return }
+              verify(packet, signingKey: announce.signingPublicKey) else { return false }
 
         let key = claimed.id
         if let existing = peers[key], existing.signingPublicKey != announce.signingPublicKey {
-            return  // clé de signature différente pour le même pair : on garde la première
+            return false  // clé de signature différente pour le même pair : on garde la première
         }
         let nickname = Self.sanitizedNickname(announce.nickname, fallback: String(key.prefix(8)))
         let peer = MeshPeer(peerID: claimed, nickname: nickname,
@@ -215,16 +227,18 @@ public final class MeshEngine {
         let changed = peers[key].map { $0.nickname != peer.nickname } ?? true
         peers[key] = peer
         if changed { delegate?.meshEngine(self, didProduce: .peerUpdated(peer)) }
+        return true
     }
 
-    private func handlePublicMessage(_ packet: BitchatPacket) {
+    @discardableResult
+    private func handlePublicMessage(_ packet: BitchatPacket) -> Bool {
         let isBroadcast = packet.recipientID.map { $0.allSatisfy { $0 == 0xFF } } ?? true
         guard isBroadcast,
               case let senderID = PeerID(hexData: packet.senderID),
               var peer = peers[senderID.id],
               // Comme bitchat : message public d'un pair inconnu ou mal signé = ignoré.
               verify(packet, signingKey: peer.signingPublicKey),
-              let text = String(data: packet.payload, encoding: .utf8), !text.isEmpty else { return }
+              let text = String(data: packet.payload, encoding: .utf8), !text.isEmpty else { return false }
         let timestamp = Date(timeIntervalSince1970: TimeInterval(packet.timestamp) / 1000)
         peer.lastSeen = max(peer.lastSeen, timestamp)
         peers[senderID.id] = peer
@@ -232,6 +246,7 @@ public final class MeshEngine {
                                         senderNickname: peer.nickname, text: text,
                                         timestamp: timestamp, isOwn: false)
         delegate?.meshEngine(self, didProduce: .publicMessage(message))
+        return true
     }
 
     private func handleLeave(_ packet: BitchatPacket) {

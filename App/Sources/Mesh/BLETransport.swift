@@ -101,6 +101,28 @@ final class BLETransport: NSObject {
         }
     }
 
+    /// Envoie `packet` sur un seul lien. À appeler sur `queue`.
+    func send(_ packet: BitchatPacket, to link: MeshLinkID) {
+        for (id, out) in outgoing where Self.outgoingLinkID(id) == link {
+            guard let characteristic = out.characteristic else { return }
+            let limit = out.peripheral.maximumWriteValueLength(for: .withoutResponse)
+            for frame in MeshFraming.frames(for: packet, linkLimit: limit) {
+                write(frame, to: id, characteristic: characteristic)
+            }
+            return
+        }
+        guard let characteristic = localCharacteristic else { return }
+        for (id, central) in subscribed where Self.incomingLinkID(id) == link {
+            for frame in MeshFraming.frames(for: packet, linkLimit: central.maximumUpdateValueLength) {
+                if !notifyBacklog.isEmpty
+                    || !peripheralManager.updateValue(frame, for: characteristic, onSubscribedCentrals: [central]) {
+                    notifyBacklog.append((frame, central))
+                }
+            }
+            return
+        }
+    }
+
     private func write(_ frame: Data, to id: UUID, characteristic: CBCharacteristic) {
         guard var link = outgoing[id] else { return }
         if link.pending.isEmpty && link.peripheral.canSendWriteWithoutResponse {

@@ -30,6 +30,7 @@ final class MeshService: NSObject {
     private let transport = BLETransport()
     private var engine: MeshEngine!
     private var timer: DispatchSourceTimer?
+    private var syncTimer: DispatchSourceTimer?
 
     // État lu par l'interface (file principale uniquement).
     private(set) var messages: [MeshPublicMessage] = []
@@ -56,6 +57,12 @@ final class MeshService: NSObject {
         engine.delegate = self
         transport.delegate = self
         transport.start()
+
+        let syncTimer = DispatchSource.makeTimerSource(queue: transport.queue)
+        syncTimer.schedule(deadline: .now() + 8, repeating: 5, leeway: .seconds(1))
+        syncTimer.setEventHandler { [weak self] in self?.engine.syncTick() }
+        syncTimer.resume()
+        self.syncTimer = syncTimer
 
         let timer = DispatchSource.makeTimerSource(queue: transport.queue)
         timer.schedule(deadline: .now() + 5, repeating: Self.announceInterval, leeway: .seconds(3))
@@ -181,6 +188,10 @@ extension MeshService: MeshEngineDelegate {
         }
     }
 
+    func meshEngine(_ engine: MeshEngine, send packet: BitchatPacket, to link: MeshLinkID) {
+        transport.send(packet, to: link)
+    }
+
     func meshEngine(_ engine: MeshEngine, didProduce event: MeshEvent) {
         switch event {
         case .publicMessage(let message):
@@ -207,6 +218,8 @@ extension MeshService: BLETransportDelegate {
     func transport(_ transport: BLETransport, linkDidOpen link: MeshLinkID) {
         engine.directLinkCount = transport.linkCount
         engine.sendAnnounce()
+        // Rattrapage auprès du nouveau voisin, une fois l'annonce passée.
+        transport.queue.asyncAfter(deadline: .now() + 2) { self.engine.requestSyncNow() }
     }
 
     func transportStateDidChange(_ transport: BLETransport) {

@@ -33,6 +33,10 @@ private final class SimNetwork {
             events.append(event)
         }
 
+        func meshEngine(_ engine: MeshEngine, send packet: BitchatPacket, to link: MeshLinkID) {
+            network?.transmit(from: self, packet: packet, only: link)
+        }
+
         var messages: [MeshPublicMessage] {
             events.compactMap { if case .publicMessage(let m) = $0 { return m } else { return nil } }
         }
@@ -78,6 +82,14 @@ private final class SimNetwork {
                 maxFrameSize = max(maxFrameSize, f.count)
                 queue.append((target, f, node.name))
             }
+        }
+    }
+
+    func transmit(from node: Node, packet: BitchatPacket, only link: MeshLinkID) {
+        guard neighbours(of: node.name).contains(link), let target = nodes[link] else { return }
+        for f in MeshFraming.frames(for: packet, linkLimit: linkLimit) {
+            framesSent += 1
+            queue.append((target, f, node.name))
         }
     }
 
@@ -246,6 +258,44 @@ struct MeshEngineTests {
         #expect(toA.contains("salut A"))
     }
 
+    @Test func latecomerCatchesUpThroughSync() throws {
+        // A et B discutent ; C arrive plus tard, à portée de B seulement.
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B"), c = net.add("C")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        _ = a.engine.sendPublicMessage("eau potable au gymnase")
+        _ = b.engine.sendPublicMessage("route nord coupée")
+        net.run()
+        #expect(c.messages.isEmpty)
+
+        net.connect("B", "C")
+        c.engine.requestSyncNow()   // C envoie son filtre (vide) à B
+        net.run()
+
+        #expect(Set(c.messages.map(\.text)) == ["eau potable au gymnase", "route nord coupée"])
+        #expect(Set(c.engine.knownPeers.map(\.nickname)) == ["A", "B"])
+
+        // Deuxième demande : C a tout, B ne renvoie rien de neuf.
+        let before = c.messages.count
+        c.engine.requestSyncNow(now: Date().addingTimeInterval(1))
+        net.run()
+        #expect(c.messages.count == before)
+    }
+
+    @Test func syncFilterRoundTripsThroughWireFormat() throws {
+        let node = SimNetwork.Node("x")
+        for i in 0..<50 { _ = node.engine.sendPublicMessage("message \(i)") }
+        let request = node.engine.buildSyncRequest(types: .publicMessages, now: Date())
+        let decoded = try #require(RequestSyncPacket.decode(from: request.encode()))
+        let sorted = GCSFilter.decodeToSortedSet(p: decoded.p, m: decoded.m, data: decoded.data)
+        let fastMod = GCSFilter.FastMod(modulo: decoded.m)
+        // Tout ce qu'on a doit être « présent » dans notre propre filtre.
+        for entry in node.engine.syncStore.entries(for: .publicMessages, now: Date()) {
+            #expect(GCSFilter.contains(sortedValues: sorted, candidate: fastMod.bucket(forHash64: entry.hash64)))
+        }
+    }
+
     @Test func ed25519MatchesRFC8032() throws {
         // RFC 8032 §7.1, test 1 (message vide)
         let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)
@@ -279,4 +329,5 @@ private final class Collector: MeshEngineDelegate {
         packets.append(packet)
     }
     func meshEngine(_ engine: MeshEngine, didProduce event: MeshEvent) {}
+    func meshEngine(_ engine: MeshEngine, send packet: BitchatPacket, to link: MeshLinkID) {}
 }
