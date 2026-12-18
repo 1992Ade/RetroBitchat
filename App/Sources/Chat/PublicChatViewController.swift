@@ -132,7 +132,7 @@ extension PublicChatViewController: UITableViewDataSource {
 
 // MARK: - Cellule
 
-private final class MessageCell: UITableViewCell {
+final class MessageCell: UITableViewCell {
     static let reuseID = "message"
     private let body = UILabel()
 
@@ -153,15 +153,24 @@ private final class MessageCell: UITableViewCell {
     required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
 
     func configure(with message: MeshPublicMessage, time: String) {
+        configure(sender: message.senderNickname, text: message.text, time: time,
+                  isOwn: message.isOwn, suffix: nil)
+    }
+
+    func configure(sender: String, text body: String, time: String, isOwn: Bool, suffix: String?) {
         let text = NSMutableAttributedString()
         text.append(NSAttributedString(string: "[\(time)] ", attributes: [
             .font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.gray]))
-        let nameColor = message.isOwn ? UIColor(red: 0.0, green: 0.55, blue: 0.3, alpha: 1) : UIColor.systemBlue
-        text.append(NSAttributedString(string: "<\(message.senderNickname)> ", attributes: [
+        let nameColor = isOwn ? UIColor(red: 0.0, green: 0.55, blue: 0.3, alpha: 1) : UIColor.systemBlue
+        text.append(NSAttributedString(string: "<\(sender)> ", attributes: [
             .font: UIFont.boldSystemFont(ofSize: 15), .foregroundColor: nameColor]))
-        text.append(NSAttributedString(string: message.text, attributes: [
+        text.append(NSAttributedString(string: body, attributes: [
             .font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.black]))
-        body.attributedText = text
+        if let suffix = suffix {
+            text.append(NSAttributedString(string: "  " + suffix, attributes: [
+                .font: UIFont.systemFont(ofSize: 11), .foregroundColor: UIColor.gray]))
+        }
+        self.body.attributedText = text
     }
 }
 
@@ -169,7 +178,7 @@ private final class MessageCell: UITableViewCell {
 
 final class ChatInputBar: UIView, UITextFieldDelegate {
     var onSend: ((String) -> Void)?
-    private let field = UITextField()
+    let field = UITextField()
     private let button = UIButton(type: .system)
 
     override init(frame: CGRect) {

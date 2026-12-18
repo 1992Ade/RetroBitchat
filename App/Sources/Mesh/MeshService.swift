@@ -14,6 +14,7 @@ extension Notification.Name {
     static let meshMessagesChanged = Notification.Name("RetroBitchat.meshMessagesChanged")
     static let meshPeersChanged = Notification.Name("RetroBitchat.meshPeersChanged")
     static let meshStateChanged = Notification.Name("RetroBitchat.meshStateChanged")
+    static let meshPrivateChanged = Notification.Name("RetroBitchat.meshPrivateChanged")
 }
 
 final class MeshService: NSObject {
@@ -38,6 +39,9 @@ final class MeshService: NSObject {
     private(set) var nickname: String = ""
     private(set) var myPeerID: String = ""
     private(set) var fingerprint: String = ""
+    /// Conversations privées, par identifiant de pair.
+    private(set) var conversations: [String: [MeshPrivateMessage]] = [:]
+    private(set) var unreadPeers: Set<String> = []
 
     private override init() {
         super.init()
@@ -58,6 +62,7 @@ final class MeshService: NSObject {
         timer.setEventHandler { [weak self] in
             guard let self = self else { return }
             self.engine.sendAnnounce()
+            self.engine.retryStalledHandshakes()
             self.engine.expirePeers(silentFor: Self.peerTimeout)
             self.publishPeers()
         }
@@ -72,6 +77,50 @@ final class MeshService: NSObject {
             guard let message = self.engine.sendPublicMessage(text) else { return }
             DispatchQueue.main.async { self.append(message) }
         }
+    }
+
+    func sendPrivateMessage(_ text: String, to peerID: PeerID) {
+        transport.queue.async {
+            guard let message = self.engine.sendPrivateMessage(text, to: peerID) else { return }
+            DispatchQueue.main.async { self.appendPrivate(message) }
+        }
+    }
+
+    /// Marque la conversation comme lue et envoie les accusés de lecture.
+    func markConversationRead(_ peerID: PeerID) {
+        guard unreadPeers.remove(peerID.id) != nil else { return }
+        let ids = (conversations[peerID.id] ?? []).filter { !$0.isOwn }.suffix(20).map(\.id)
+        transport.queue.async {
+            for id in ids { self.engine.sendReadReceipt(for: id, to: peerID) }
+        }
+        NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
+    }
+
+    func nickname(for peerID: PeerID) -> String {
+        peers.first { $0.peerID == peerID }?.nickname
+            ?? conversations[peerID.id]?.last?.peerNickname
+            ?? String(peerID.id.prefix(8))
+    }
+
+    private func appendPrivate(_ message: MeshPrivateMessage) {
+        var list = conversations[message.peerID.id] ?? []
+        guard !list.contains(where: { $0.id == message.id && $0.isOwn == message.isOwn }) else { return }
+        list.append(message)
+        if list.count > Self.maxStoredMessages { list.removeFirst(list.count - Self.maxStoredMessages) }
+        conversations[message.peerID.id] = list
+        if !message.isOwn { unreadPeers.insert(message.peerID.id) }
+        NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
+    }
+
+    private func updateDelivery(_ messageID: String, peerID: PeerID, state: MeshDeliveryState) {
+        guard var list = conversations[peerID.id],
+              let index = list.lastIndex(where: { $0.id == messageID && $0.isOwn }) else { return }
+        // Ne jamais reculer (ex. « lu » puis « délivré » arrivé en retard).
+        let rank: [MeshDeliveryState: Int] = [.failed: 0, .sending: 1, .sent: 2, .delivered: 3, .read: 4]
+        guard (rank[state] ?? 0) > (rank[list[index].state] ?? 0) else { return }
+        list[index].state = state
+        conversations[peerID.id] = list
+        NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
     }
 
     func setNickname(_ newValue: String) {
@@ -136,6 +185,12 @@ extension MeshService: MeshEngineDelegate {
         switch event {
         case .publicMessage(let message):
             DispatchQueue.main.async { self.append(message) }
+        case .privateMessage(let message):
+            DispatchQueue.main.async { self.appendPrivate(message) }
+        case .deliveryUpdate(let id, let peerID, let state):
+            DispatchQueue.main.async { self.updateDelivery(id, peerID: peerID, state: state) }
+        case .sessionEstablished:
+            break
         case .peerUpdated, .peerLeft:
             publishPeers()
         }
