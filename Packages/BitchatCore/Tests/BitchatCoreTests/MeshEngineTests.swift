@@ -192,6 +192,60 @@ struct MeshEngineTests {
         #expect(b.events.contains(.peerLeft(a.engine.identity.peerID)))
     }
 
+    @Test func privateMessageAcrossRelayWithHandshakeAndAck() throws {
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B"), c = net.add("C")
+        net.connect("A", "B"); net.connect("B", "C")
+        for n in [a, b, c] { n.engine.sendAnnounce() }
+        net.run()
+
+        let cID = c.engine.identity.peerID
+        let sent = try #require(a.engine.sendPrivateMessage("rdv 18h à la mairie", to: cID))
+        #expect(sent.state == .sending)      // pas encore de session
+        net.run()                             // poignée de main (3 messages) puis envoi, via B
+
+        let received = c.events.compactMap { e -> MeshPrivateMessage? in
+            if case .privateMessage(let m) = e { return m } else { return nil } }
+        #expect(received.map(\.text) == ["rdv 18h à la mairie"])
+        #expect(received.first?.peerNickname == "A")
+        #expect(received.first?.id == sent.id)
+
+        // A reçoit l'accusé « délivré ».
+        #expect(a.events.contains(.deliveryUpdate(messageID: sent.id, peerID: cID, state: .delivered)))
+        // B a relayé sans rien pouvoir lire.
+        #expect(!b.events.contains { if case .privateMessage = $0 { return true } else { return false } })
+
+        // Session établie : le deuxième message part tout de suite.
+        let second = try #require(a.engine.sendPrivateMessage("bien reçu ?", to: cID))
+        #expect(second.state == .sent)
+        net.run()
+        #expect(c.events.filter { if case .privateMessage = $0 { return true } else { return false } }.count == 2)
+
+        // Réponse dans l'autre sens, sur la même session.
+        _ = c.engine.sendPrivateMessage("oui", to: a.engine.identity.peerID)
+        net.run()
+        #expect(a.events.contains { if case .privateMessage(let m) = $0 { return m.text == "oui" } else { return false } })
+    }
+
+    @Test func simultaneousHandshakesConverge() throws {
+        let net = SimNetwork(linkLimit: 512)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        // Les deux écrivent en même temps, avant toute session.
+        _ = a.engine.sendPrivateMessage("salut B", to: b.engine.identity.peerID)
+        _ = b.engine.sendPrivateMessage("salut A", to: a.engine.identity.peerID)
+        net.run()
+        // Le perdant du départage relance dès que sa poignée expire ; on simule le temps qui passe.
+        let later = Date().addingTimeInterval(NoisePeerSession.handshakeTimeout + 1)
+        a.engine.retryStalledHandshakes(now: later); b.engine.retryStalledHandshakes(now: later)
+        net.run()
+        let toB = b.events.compactMap { e -> String? in if case .privateMessage(let m) = e { return m.text } else { return nil } }
+        let toA = a.events.compactMap { e -> String? in if case .privateMessage(let m) = e { return m.text } else { return nil } }
+        #expect(toB.contains("salut B"))
+        #expect(toA.contains("salut A"))
+    }
+
     @Test func ed25519MatchesRFC8032() throws {
         // RFC 8032 §7.1, test 1 (message vide)
         let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)

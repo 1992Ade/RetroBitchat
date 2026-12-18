@@ -36,10 +36,32 @@ public struct MeshPublicMessage: Equatable {
     public let isOwn: Bool
 }
 
+public enum MeshDeliveryState: Equatable {
+    case sending      // en attente de session Noise
+    case sent         // chiffré et envoyé sur le mesh
+    case delivered    // accusé de réception reçu
+    case read         // lu par le destinataire
+    case failed
+}
+
+public struct MeshPrivateMessage: Equatable {
+    public let id: String
+    /// Le correspondant (destinataire si `isOwn`, expéditeur sinon).
+    public let peerID: PeerID
+    public let peerNickname: String
+    public let text: String
+    public let timestamp: Date
+    public let isOwn: Bool
+    public var state: MeshDeliveryState
+}
+
 public enum MeshEvent: Equatable {
     case peerUpdated(MeshPeer)
     case peerLeft(PeerID)
     case publicMessage(MeshPublicMessage)
+    case privateMessage(MeshPrivateMessage)
+    case deliveryUpdate(messageID: String, peerID: PeerID, state: MeshDeliveryState)
+    case sessionEstablished(PeerID)
 }
 
 public protocol MeshEngineDelegate: AnyObject {
@@ -66,6 +88,10 @@ public final class MeshEngine {
     private var seen: [String: Date] = [:]
     private var seenOrder: [String] = []
     private let assembler = FragmentAssembler()
+
+    // Messages privés
+    var sessions: [String: NoisePeerSession] = [:]
+    var pendingPrivate: [String: [(id: String, payload: Data)]] = [:]
 
     public init(identity: MeshIdentity) {
         self.identity = identity
@@ -107,7 +133,7 @@ public final class MeshEngine {
     }
 
     @discardableResult
-    private func broadcastOwn(type: MessageType, payload: Data, now: Date = Date()) -> BitchatPacket? {
+    func broadcastOwn(type: MessageType, payload: Data, now: Date = Date()) -> BitchatPacket? {
         let base = BitchatPacket(
             type: type.rawValue,
             senderID: identity.peerIDData,
@@ -153,6 +179,10 @@ public final class MeshEngine {
             handlePublicMessage(packet)
         case .leave?:
             handleLeave(packet)
+        case .noiseHandshake? where recipientIsSelf:
+            handleHandshake(packet, now: now)
+        case .noiseEncrypted? where recipientIsSelf:
+            handleEncrypted(packet, now: now)
         default:
             break  // non géré ici, mais relayé pour les autres clients
         }
@@ -222,7 +252,7 @@ public final class MeshEngine {
 
     // MARK: - Outils
 
-    private func verify(_ packet: BitchatPacket, signingKey: Data) -> Bool {
+    func verify(_ packet: BitchatPacket, signingKey: Data) -> Bool {
         guard let signature = packet.signature,
               let key = try? Ed25519PublicKey(rawRepresentation: signingKey) else { return false }
         return packet.signingPreimagesForVerification().contains { key.isValidSignature(signature, for: $0) }
@@ -238,7 +268,7 @@ public final class MeshEngine {
         return now.timeIntervalSince(at) <= Self.dedupMaxAge
     }
 
-    private func markSeen(_ id: String, now: Date) {
+    func markSeen(_ id: String, now: Date) {
         if seen[id] == nil { seenOrder.append(id) }
         seen[id] = now
         if seenOrder.count > Self.dedupMaxCount {
