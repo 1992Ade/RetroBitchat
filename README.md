@@ -6,7 +6,7 @@ Client **compatible [bitchat](https://github.com/permissionlesstech/bitchat)** p
 
 Il est pensé pour la communication ponctuelle en situation de crise, quand Internet est coupé. Les messages passent de téléphone en téléphone par Bluetooth (mesh, jusqu'à 7 sauts), et RetroBitchat parle avec les utilisateurs du bitchat officiel (iOS et Android).
 
-> État : **squelette** (v0.1). La couche protocole est portée et testée. Le mesh Bluetooth arrive dans les prochaines versions.
+> État : **v0.7** — toutes les fonctions de base sont écrites et testées automatiquement (238 tests). Elles restent **à valider sur de vrais appareils**, notamment face au bitchat officiel.
 
 ## Installation
 
@@ -33,19 +33,24 @@ Un seul binaire. Chaque fonction s'active à l'exécution selon la version d'iOS
 
 Hors périmètre : notifications push (pas d'APNs hors App Store), Tor, Wi-Fi Aware et Liquid Glass (iOS 26).
 
-## Feuille de route
+## Fonctions
 
-1. Paquets binaires et Noise (libsodium), validés par les vecteurs de test officiels
-2. Mesh BLE : annonces, chat public, relais, arrière-plan
-3. DMs chiffrés et fragments
-4. Synchronisation (`requestSync`) et enveloppes courrier
-5. Mode batterie et mode relais seul
-6. Nostr : canaux geohash, DMs NIP-17
-7. Fichiers, vocaux, pont LoRa (Meshtastic)
+| Fonction | État |
+|---|---|
+| Mesh Bluetooth : annonces signées, salon public, relais (TTL 7), fragments | ✅ |
+| Messages privés chiffrés (Noise XX), accusés reçu / lu | ✅ |
+| Rattrapage des messages manqués (REQUEST_SYNC, filtre GCS) | ✅ |
+| Courrier porté à la main pour un destinataire absent (Noise X) | ✅ |
+| Modes d'énergie : normal, économie, relais seul (tableau de bord) | ✅ |
+| Canaux par zone et messages privés en ligne (Nostr, NIP-17) | ✅ |
+| Photos et messages vocaux (public et privé) | ✅ |
+| Pont LoRa (boîtier Meshtastic) | ⏳ pas encore : demande le matériel pour être testé |
+
+Vérifié par des tests automatiques sur le format de bitchat : vecteurs officiels Noise et du format filaire, vecteurs indépendants pour Ed25519, Schnorr (BIP-340), NIP-01 et NIP-44, simulations de réseau à plusieurs sauts avec des liens de 182 octets (iPhone 5s).
 
 ## Structure
 
-- `Packages/BitchatCore` : couche protocole et Noise, portés depuis bitchat. Aucune dépendance iOS 13+ : crypto via [Monocypher](https://monocypher.org) (C, BSD-2/CC0, compilé depuis les sources) et CommonCrypto.
+- `Packages/BitchatCore` : couche protocole et Noise, portés depuis bitchat. Aucune dépendance iOS 13+ : crypto via [Monocypher](https://monocypher.org) (BSD-2/CC0), libsecp256k1 (MIT) et CommonCrypto, compilés depuis les sources.
 - `App/` : application UIKit (cible iOS 12).
 - `docs/` : vecteurs de test officiels du format filaire.
 - `project.yml` : projet Xcode généré par [XcodeGen](https://github.com/yonaskolb/XcodeGen).
