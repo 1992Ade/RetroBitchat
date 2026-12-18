@@ -1,0 +1,298 @@
+//
+// BLETransport.swift
+// RetroBitchat
+//
+// Couche Bluetooth LE, compatible bitchat :
+//   - même service et même caractéristique GATT ;
+//   - chaque téléphone est à la fois central (il scanne et se connecte) et
+//     périphérique (il s'annonce et accepte des connexions) ;
+//   - une trame = un paquet bitchat encodé, fragmenté selon la taille du lien.
+//
+// Tout se passe sur une seule file série (`queue`), y compris les appels au
+// MeshEngine, qui n'est pas thread-safe.
+//
+
+import CoreBluetooth
+import Foundation
+import BitchatCore
+
+protocol BLETransportDelegate: AnyObject {
+    /// Trame reçue sur un lien. Appelé sur la file du transport.
+    func transport(_ transport: BLETransport, didReceive data: Data, from link: MeshLinkID)
+    /// Un lien vient de s'ouvrir (on peut s'annoncer).
+    func transport(_ transport: BLETransport, linkDidOpen link: MeshLinkID)
+    /// Nombre de liens ou état radio modifié.
+    func transportStateDidChange(_ transport: BLETransport)
+}
+
+final class BLETransport: NSObject {
+
+    // Identifiants GATT du réseau principal bitchat.
+    static let serviceUUID = CBUUID(string: "F47B5E2D-4A9E-4C5A-9B3F-8E1D2C3A4B5C")
+    static let characteristicUUID = CBUUID(string: "A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D")
+
+    /// Liens sortants maximum (en tant que central). Limite la charge des vieux iPhone.
+    static let maxOutgoingLinks = 6
+
+    enum RadioState: Equatable {
+        case unknown, poweredOff, unauthorized, unsupported, on
+    }
+
+    let queue = DispatchQueue(label: "retrobitchat.ble")
+    weak var delegate: BLETransportDelegate?
+
+    private var central: CBCentralManager!
+    private var peripheralManager: CBPeripheralManager!
+    private var localCharacteristic: CBMutableCharacteristic?
+
+    // Liens où l'on est central : périphériques distants.
+    private struct OutgoingLink {
+        let peripheral: CBPeripheral
+        var characteristic: CBCharacteristic?
+        var pending: [Data] = []
+    }
+    private var outgoing: [UUID: OutgoingLink] = [:]
+    private var connecting: Set<UUID> = []
+
+    // Liens où l'on est périphérique : centraux abonnés.
+    private var subscribed: [UUID: CBCentral] = [:]
+    private var notifyBacklog: [(data: Data, central: CBCentral)] = []
+
+    private(set) var radioState: RadioState = .unknown
+
+    override init() {
+        super.init()
+    }
+
+    func start() {
+        queue.async {
+            guard self.central == nil else { return }
+            self.central = CBCentralManager(delegate: self, queue: self.queue)
+            self.peripheralManager = CBPeripheralManager(delegate: self, queue: self.queue)
+        }
+    }
+
+    /// Nombre de liens actifs (à appeler sur `queue`).
+    var linkCount: Int {
+        outgoing.values.filter { $0.characteristic != nil }.count + subscribed.count
+    }
+
+    // MARK: - Envoi
+
+    /// Envoie `packet` sur tous les liens sauf `excluding`. À appeler sur `queue`.
+    func broadcast(_ packet: BitchatPacket, excluding: MeshLinkID?) {
+        for (id, link) in outgoing {
+            let linkID = Self.outgoingLinkID(id)
+            guard linkID != excluding, let characteristic = link.characteristic else { continue }
+            let limit = link.peripheral.maximumWriteValueLength(for: .withoutResponse)
+            for frame in MeshFraming.frames(for: packet, linkLimit: limit) {
+                write(frame, to: id, characteristic: characteristic)
+            }
+        }
+        guard let characteristic = localCharacteristic else { return }
+        for (id, central) in subscribed {
+            guard Self.incomingLinkID(id) != excluding else { continue }
+            for frame in MeshFraming.frames(for: packet, linkLimit: central.maximumUpdateValueLength) {
+                if !notifyBacklog.isEmpty
+                    || !peripheralManager.updateValue(frame, for: characteristic, onSubscribedCentrals: [central]) {
+                    notifyBacklog.append((frame, central))
+                }
+            }
+        }
+    }
+
+    private func write(_ frame: Data, to id: UUID, characteristic: CBCharacteristic) {
+        guard var link = outgoing[id] else { return }
+        if link.pending.isEmpty && link.peripheral.canSendWriteWithoutResponse {
+            link.peripheral.writeValue(frame, for: characteristic, type: .withoutResponse)
+        } else if link.pending.count < 512 {
+            link.pending.append(frame)
+            outgoing[id] = link
+        }
+    }
+
+    private func flushPending(for peripheral: CBPeripheral) {
+        guard var link = outgoing[peripheral.identifier], let characteristic = link.characteristic else { return }
+        while !link.pending.isEmpty && peripheral.canSendWriteWithoutResponse {
+            peripheral.writeValue(link.pending.removeFirst(), for: characteristic, type: .withoutResponse)
+        }
+        outgoing[peripheral.identifier] = link
+    }
+
+    private func flushNotifyBacklog() {
+        guard let characteristic = localCharacteristic else { return }
+        while let next = notifyBacklog.first {
+            guard subscribed[next.central.identifier] != nil else {
+                notifyBacklog.removeFirst()
+                continue
+            }
+            guard peripheralManager.updateValue(next.data, for: characteristic,
+                                                onSubscribedCentrals: [next.central]) else { return }
+            notifyBacklog.removeFirst()
+        }
+    }
+
+    static func outgoingLinkID(_ id: UUID) -> MeshLinkID { "p-" + id.uuidString }
+    static func incomingLinkID(_ id: UUID) -> MeshLinkID { "c-" + id.uuidString }
+
+    private func updateRadioState() {
+        let states = [central?.state, peripheralManager?.state].compactMap { $0 }
+        let newState: RadioState
+        if states.contains(.unsupported) { newState = .unsupported }
+        else if states.contains(.unauthorized) { newState = .unauthorized }
+        else if states.contains(.poweredOff) { newState = .poweredOff }
+        else if !states.isEmpty && states.allSatisfy({ $0 == .poweredOn }) { newState = .on }
+        else { newState = .unknown }
+        radioState = newState
+        delegate?.transportStateDidChange(self)
+    }
+}
+
+// MARK: - Rôle central
+
+extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        updateRadioState()
+        guard central.state == .poweredOn else {
+            outgoing.removeAll(); connecting.removeAll()
+            return
+        }
+        central.scanForPeripherals(withServices: [Self.serviceUUID],
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        let id = peripheral.identifier
+        guard outgoing[id] == nil, !connecting.contains(id),
+              outgoing.count + connecting.count < Self.maxOutgoingLinks,
+              RSSI.intValue > -95, RSSI.intValue != 127 else { return }
+        connecting.insert(id)
+        outgoing[id] = OutgoingLink(peripheral: peripheral)
+        peripheral.delegate = self
+        central.connect(peripheral, options: nil)
+        // Abandon si la connexion n'aboutit pas.
+        queue.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self = self, self.connecting.contains(id) else { return }
+            self.connecting.remove(id)
+            self.outgoing[id] = nil
+            central.cancelPeripheralConnection(peripheral)
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        peripheral.discoverServices([Self.serviceUUID])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        connecting.remove(peripheral.identifier)
+        outgoing[peripheral.identifier] = nil
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        connecting.remove(peripheral.identifier)
+        outgoing[peripheral.identifier] = nil
+        delegate?.transportStateDidChange(self)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+        peripheral.discoverCharacteristics([Self.characteristicUUID], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard let characteristic = service.characteristics?.first(where: { $0.uuid == Self.characteristicUUID }) else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+        peripheral.setNotifyValue(true, for: characteristic)
+        let id = peripheral.identifier
+        connecting.remove(id)
+        outgoing[id, default: OutgoingLink(peripheral: peripheral)].characteristic = characteristic
+        delegate?.transportStateDidChange(self)
+        delegate?.transport(self, linkDidOpen: Self.outgoingLinkID(id))
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
+        delegate?.transport(self, didReceive: data, from: Self.outgoingLinkID(peripheral.identifier))
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        flushPending(for: peripheral)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        if invalidatedServices.contains(where: { $0.uuid == Self.serviceUUID }) {
+            central.cancelPeripheralConnection(peripheral)
+        }
+    }
+}
+
+// MARK: - Rôle périphérique
+
+extension BLETransport: CBPeripheralManagerDelegate {
+
+    func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
+        updateRadioState()
+        guard peripheral.state == .poweredOn else {
+            subscribed.removeAll(); notifyBacklog.removeAll(); localCharacteristic = nil
+            return
+        }
+        guard localCharacteristic == nil else { return }
+        let characteristic = CBMutableCharacteristic(
+            type: Self.characteristicUUID,
+            properties: [.notify, .write, .writeWithoutResponse, .read],
+            value: nil,
+            permissions: [.readable, .writeable])
+        let service = CBMutableService(type: Self.serviceUUID, primary: true)
+        service.characteristics = [characteristic]
+        localCharacteristic = characteristic
+        peripheral.removeAllServices()
+        peripheral.add(service)
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
+        guard error == nil else { localCharacteristic = nil; return }
+        // Pas de nom local diffusé, comme bitchat (vie privée).
+        peripheral.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [Self.serviceUUID]])
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
+                           didSubscribeTo characteristic: CBCharacteristic) {
+        subscribed[central.identifier] = central
+        delegate?.transportStateDidChange(self)
+        delegate?.transport(self, linkDidOpen: Self.incomingLinkID(central.identifier))
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
+                           didUnsubscribeFrom characteristic: CBCharacteristic) {
+        subscribed[central.identifier] = nil
+        delegate?.transportStateDidChange(self)
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        for request in requests {
+            if let data = request.value, !data.isEmpty {
+                delegate?.transport(self, didReceive: data,
+                                    from: Self.incomingLinkID(request.central.identifier))
+            }
+        }
+        if let first = requests.first {
+            peripheral.respond(to: first, withResult: .success)
+        }
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
+        request.value = Data()
+        peripheral.respond(to: request, withResult: .success)
+    }
+
+    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
+        flushNotifyBacklog()
+    }
+}

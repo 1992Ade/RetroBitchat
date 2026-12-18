@@ -15,9 +15,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = UINavigationController(rootViewController: HomeViewController())
+        MeshService.shared.start()
+        window.rootViewController = UINavigationController(rootViewController: PublicChatViewController())
         window.makeKeyAndVisible()
         self.window = window
         return true
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        // Prévenir les voisins qu'on quitte le mesh.
+        MeshService.shared.announceLeave()
     }
 }

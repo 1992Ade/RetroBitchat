@@ -206,7 +206,7 @@ struct MeshEngineTests {
         let id = MeshIdentity(nickname: "x")
         let packet = try #require(id.sign(BitchatPacket(type: MessageType.message.rawValue,
                                                        senderID: id.peerIDData, recipientID: nil,
-                                                       timestamp: 42, payload: Data(repeating: 0x41, count: 1500),
+                                                       timestamp: 42, payload: CCRandom.bytes(1500),  // aléatoire : pas compressible
                                                        signature: nil, ttl: 7)))
         let whole = try #require(packet.toBinaryData(padding: true))
         let fragments = MeshFraming.fragmentPackets(for: packet, encoded: whole, chunkSize: 100)

@@ -41,11 +41,11 @@ enum Capabilities {
         var list: [Capability] = []
 
         // Palier iOS 12 : le cœur de la communication de crise.
-        list.append(Capability(title: "Mesh Bluetooth (chat public, relais)", minimumOS: "12", state: .planned))
-        list.append(Capability(title: "Messages privés chiffrés (Noise)", minimumOS: "12", state: .planned))
-        list.append(Capability(title: "Rattrapage des messages (sync, courrier)", minimumOS: "12", state: .planned))
-        list.append(Capability(title: "Mode relais seul / économie batterie", minimumOS: "12", state: .planned))
-        list.append(Capability(title: "Canaux geohash et DMs Nostr", minimumOS: "12", state: .planned))
+        list.append(Capability(title: "Mesh Bluetooth (chat public, relais)", minimumOS: "12.2", state: .active))
+        list.append(Capability(title: "Messages privés chiffrés (Noise)", minimumOS: "12.2", state: .planned))
+        list.append(Capability(title: "Rattrapage des messages (sync, courrier)", minimumOS: "12.2", state: .planned))
+        list.append(Capability(title: "Mode relais seul / économie batterie", minimumOS: "12.2", state: .planned))
+        list.append(Capability(title: "Canaux geohash et DMs Nostr", minimumOS: "12.2", state: .planned))
 
         // WebSocket : natif iOS 13+, sinon bibliothèque embarquée.
         if #available(iOS 13.0, *) {
