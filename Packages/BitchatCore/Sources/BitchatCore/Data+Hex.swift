@@ -29,8 +29,9 @@ public extension Data {
     }
 
     internal static func hexEncodeBytes(_ src: UnsafePointer<UInt8>, count byteCount: Int) -> String {
-        String(unsafeUninitializedCapacity: byteCount &* 2) { buffer in
-            guard let dst = buffer.baseAddress else { return 0 }
+        // iOS 12 : String(unsafeUninitializedCapacity:) n'existe qu'à partir d'iOS 14.
+        var dst = [UInt8](repeating: 0, count: byteCount &* 2)
+        do {
             var outIdx = 0
             var i = 0
             while i < byteCount {
@@ -42,8 +43,8 @@ public extension Data {
                 outIdx &+= 2
                 i &+= 1
             }
-            return outIdx
         }
+        return String(decoding: dst, as: UTF8.self)
     }
 
     /// ASCII byte -> nibble value (0...15), or 0xFF for non-hex characters.
