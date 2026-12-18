@@ -45,7 +45,7 @@ enum Capabilities {
         list.append(Capability(title: "Messages privés chiffrés (Noise)", minimumOS: "12.2", state: .active))
         list.append(Capability(title: "Rattrapage des messages (sync, courrier)", minimumOS: "12.2", state: .active))
         list.append(Capability(title: "Mode relais seul / économie batterie", minimumOS: "12.2", state: .active))
-        list.append(Capability(title: "Canaux geohash et DMs Nostr", minimumOS: "12.2", state: .planned))
+        list.append(Capability(title: "Canaux geohash et DMs Nostr", minimumOS: "12.2", state: .active))
 
         // WebSocket : natif iOS 13+, sinon bibliothèque embarquée.
         if #available(iOS 13.0, *) {

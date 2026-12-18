@@ -30,8 +30,10 @@ final class PublicChatViewController: UIViewController {
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             title: "Réglages", style: .plain, target: self, action: #selector(openSettings))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "Pairs", style: .plain, target: self, action: #selector(openPeers))
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(title: "Pairs", style: .plain, target: self, action: #selector(openPeers)),
+            UIBarButtonItem(title: "Zones", style: .plain, target: self, action: #selector(openZones)),
+        ]
 
         statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.textAlignment = .center
@@ -91,7 +93,7 @@ final class PublicChatViewController: UIViewController {
             let peers = mesh.peers.count
             statusLabel.text = "\(mesh.nickname) · \(mesh.linkCount) lien(s) · \(peers) pair(s) sur le mesh"
         }
-        navigationItem.rightBarButtonItem?.title = "Pairs (\(mesh.peers.count))"
+        navigationItem.rightBarButtonItems?.first?.title = "Pairs (\(mesh.peers.count))"
     }
 
     @objc private func keyboardChanged(_ note: Notification) {
@@ -110,6 +112,10 @@ final class PublicChatViewController: UIViewController {
 
     @objc private func openPeers() {
         navigationController?.pushViewController(PeersViewController(), animated: true)
+    }
+
+    @objc private func openZones() {
+        navigationController?.pushViewController(LocationChannelsViewController(), animated: true)
     }
 
     @objc private func openSettings() {
