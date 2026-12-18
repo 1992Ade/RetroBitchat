@@ -9,7 +9,7 @@ import UIKit
 
 final class SettingsViewController: UITableViewController {
 
-    private enum Row: Int, CaseIterable { case nickname, fingerprint, capabilities, about }
+    private enum Row: Int, CaseIterable { case nickname, energy, fingerprint, capabilities, about }
 
     init() { super.init(style: .grouped) }
     required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
@@ -35,6 +35,10 @@ final class SettingsViewController: UITableViewController {
             cell.textLabel?.text = "Pseudo"
             cell.detailTextLabel?.text = mesh.nickname
             cell.accessoryType = .disclosureIndicator
+        case .energy:
+            cell.textLabel?.text = "Mode d'énergie"
+            cell.detailTextLabel?.text = mesh.energyMode.title
+            cell.accessoryType = .disclosureIndicator
         case .fingerprint:
             cell.textLabel?.text = "Mon empreinte"
             cell.detailTextLabel?.text = PeersViewController.shortFingerprint(mesh.fingerprint)
@@ -54,6 +58,7 @@ final class SettingsViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         switch Row(rawValue: indexPath.row)! {
         case .nickname: editNickname()
+        case .energy: chooseEnergyMode()
         case .fingerprint: break
         case .capabilities:
             navigationController?.pushViewController(CapabilitiesViewController(), animated: true)
@@ -65,6 +70,26 @@ final class SettingsViewController: UITableViewController {
             alert.addAction(UIAlertAction(title: "OK", style: .default))
             present(alert, animated: true)
         }
+    }
+
+    private func chooseEnergyMode() {
+        let sheet = UIAlertController(title: "Mode d'énergie", message: nil, preferredStyle: .actionSheet)
+        for mode in MeshService.EnergyMode.allCases {
+            let title = (mode == MeshService.shared.energyMode ? "✓ " : "") + mode.title
+            sheet.addAction(UIAlertAction(title: title, style: .default) { _ in
+                MeshService.shared.setEnergyMode(mode)
+                if mode == .relay {
+                    self.navigationController?.pushViewController(RelayDashboardViewController(), animated: true)
+                }
+            })
+        }
+        sheet.message = MeshService.EnergyMode.allCases.map { "\($0.title) : \($0.explanation)" }.joined(separator: "\n\n")
+        sheet.addAction(UIAlertAction(title: "Annuler", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = tableView
+            pop.sourceRect = tableView.rectForRow(at: IndexPath(row: Row.energy.rawValue, section: 0))
+        }
+        present(sheet, animated: true)
     }
 
     private func editNickname() {

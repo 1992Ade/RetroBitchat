@@ -87,6 +87,9 @@ public final class MeshEngine {
     /// Nombre de liens BLE directs (mis à jour par le transport), pour la politique de relais.
     public var directLinkCount = 0
 
+    /// Paquets relayés pour les autres depuis le lancement (statistique du mode relais).
+    public private(set) var relayedCount = 0
+
     private var peers: [String: MeshPeer] = [:]
     private var seen: [String: Date] = [:]
     private var seenOrder: [String] = []
@@ -214,6 +217,7 @@ public final class MeshEngine {
         guard decision.shouldRelay else { return }
         var forwarded = packet
         forwarded.ttl = decision.newTTL
+        relayedCount += 1
         delegate?.meshEngine(self, broadcast: forwarded, excluding: link, delayMs: decision.delayMs)
     }
 

@@ -8,6 +8,7 @@
 
 import Foundation
 import Security
+import UIKit
 import BitchatCore
 
 extension Notification.Name {
@@ -18,6 +19,44 @@ extension Notification.Name {
 }
 
 final class MeshService: NSObject {
+
+    /// Modes d'énergie.
+    enum EnergyMode: String, CaseIterable {
+        case normal, economy, relay
+
+        var title: String {
+            switch self {
+            case .normal: return "Normal"
+            case .economy: return "Économie de batterie"
+            case .relay: return "Relais seul"
+            }
+        }
+
+        var explanation: String {
+            switch self {
+            case .normal: return "Scan permanent, jusqu'à 6 liens. Meilleure réactivité."
+            case .economy: return "Scan 10 s sur 30, 3 liens, annonces espacées. Pour tenir longtemps sans recharge."
+            case .relay: return "Appareil dédié au relais (branché, posé en hauteur) : 8 liens, écran toujours allumé, statistiques."
+            }
+        }
+
+        var tuning: BLETransport.Tuning {
+            switch self {
+            case .normal: return .init(maxOutgoingLinks: 6, scanOnSeconds: 0, scanOffSeconds: 0)
+            case .economy: return .init(maxOutgoingLinks: 3, scanOnSeconds: 10, scanOffSeconds: 20)
+            case .relay: return .init(maxOutgoingLinks: 8, scanOnSeconds: 0, scanOffSeconds: 0)
+            }
+        }
+
+        var announceInterval: TimeInterval { self == .economy ? 60 : 30 }
+    }
+
+    private static let energyModeKey = "retrobitchat.energyMode"
+    private(set) var energyMode: EnergyMode =
+        EnergyMode(rawValue: UserDefaults.standard.string(forKey: "retrobitchat.energyMode") ?? "") ?? .normal
+    /// Statistiques (mode relais).
+    private(set) var relayedCount = 0
+    private(set) var carriedMailCount = 0
 
     static let shared = MeshService()
 
@@ -65,7 +104,7 @@ final class MeshService: NSObject {
         self.syncTimer = syncTimer
 
         let timer = DispatchSource.makeTimerSource(queue: transport.queue)
-        timer.schedule(deadline: .now() + 5, repeating: Self.announceInterval, leeway: .seconds(3))
+        timer.schedule(deadline: .now() + 5, repeating: energyMode.announceInterval, leeway: .seconds(3))
         timer.setEventHandler { [weak self] in
             guard let self = self else { return }
             self.engine.sendAnnounce()
@@ -75,6 +114,24 @@ final class MeshService: NSObject {
         }
         timer.resume()
         self.timer = timer
+        applyEnergyMode()
+    }
+
+    func setEnergyMode(_ mode: EnergyMode) {
+        energyMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.energyModeKey)
+        applyEnergyMode()
+        NotificationCenter.default.post(name: .meshStateChanged, object: nil)
+    }
+
+    private func applyEnergyMode() {
+        let mode = energyMode
+        UIApplication.shared.isIdleTimerDisabled = (mode == .relay)
+        transport.queue.async {
+            self.transport.tuning = mode.tuning
+            self.timer?.schedule(deadline: .now() + mode.announceInterval,
+                                 repeating: mode.announceInterval, leeway: .seconds(3))
+        }
     }
 
     // MARK: - Actions de l'interface
@@ -164,10 +221,14 @@ final class MeshService: NSObject {
         let snapshot = engine.knownPeers
         let links = transport.linkCount
         let radio = transport.radioState
+        let relayed = engine.relayedCount
+        let carried = engine.carriedMailCount
         DispatchQueue.main.async {
             self.peers = snapshot
             self.linkCount = links
             self.radioState = radio
+            self.relayedCount = relayed
+            self.carriedMailCount = carried
             NotificationCenter.default.post(name: .meshPeersChanged, object: nil)
             NotificationCenter.default.post(name: .meshStateChanged, object: nil)
         }

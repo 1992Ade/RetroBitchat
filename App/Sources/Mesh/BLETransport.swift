@@ -31,8 +31,19 @@ final class BLETransport: NSObject {
     static let serviceUUID = CBUUID(string: "F47B5E2D-4A9E-4C5A-9B3F-8E1D2C3A4B5C")
     static let characteristicUUID = CBUUID(string: "A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D")
 
-    /// Liens sortants maximum (en tant que central). Limite la charge des vieux iPhone.
-    static let maxOutgoingLinks = 6
+    /// Réglages radio selon le mode d'énergie.
+    struct Tuning: Equatable {
+        var maxOutgoingLinks: Int
+        /// Durée de scan active, puis pause (0 = scan permanent).
+        var scanOnSeconds: TimeInterval
+        var scanOffSeconds: TimeInterval
+    }
+
+    /// À modifier sur `queue`.
+    var tuning = Tuning(maxOutgoingLinks: 6, scanOnSeconds: 0, scanOffSeconds: 0) {
+        didSet { if tuning != oldValue { restartScanCycle() } }
+    }
+    private var scanCycleGeneration = 0
 
     enum RadioState: Equatable {
         case unknown, poweredOff, unauthorized, unsupported, on
@@ -180,15 +191,39 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
             outgoing.removeAll(); connecting.removeAll()
             return
         }
-        central.scanForPeripherals(withServices: [Self.serviceUUID],
-                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        restartScanCycle()
+    }
+
+    /// Scan permanent, ou alterné (économie d'énergie). À appeler sur `queue`.
+    private func restartScanCycle() {
+        scanCycleGeneration += 1
+        guard let central = central, central.state == .poweredOn else { return }
+        central.stopScan()
+        scanPhase(on: true, generation: scanCycleGeneration)
+    }
+
+    private func scanPhase(on: Bool, generation: Int) {
+        guard generation == scanCycleGeneration, let central = central, central.state == .poweredOn else { return }
+        if on {
+            central.scanForPeripherals(withServices: [Self.serviceUUID],
+                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+            guard tuning.scanOnSeconds > 0 else { return }  // scan permanent
+            queue.asyncAfter(deadline: .now() + tuning.scanOnSeconds) { [weak self] in
+                self?.scanPhase(on: false, generation: generation)
+            }
+        } else {
+            central.stopScan()
+            queue.asyncAfter(deadline: .now() + tuning.scanOffSeconds) { [weak self] in
+                self?.scanPhase(on: true, generation: generation)
+            }
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let id = peripheral.identifier
         guard outgoing[id] == nil, !connecting.contains(id),
-              outgoing.count + connecting.count < Self.maxOutgoingLinks,
+              outgoing.count + connecting.count < tuning.maxOutgoingLinks,
               RSSI.intValue > -95, RSSI.intValue != 127 else { return }
         connecting.insert(id)
         outgoing[id] = OutgoingLink(peripheral: peripheral)
