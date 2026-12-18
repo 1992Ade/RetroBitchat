@@ -41,6 +41,7 @@ extension MeshEngine {
                                  payload: payload, signature: nil, ttl: RelayPolicy.maxTTL, version: 2)
         guard let signed = identity.sign(base) else { return nil }
         markSeen(Self.messageID(for: signed), now: now)
+        syncStore.record(signed, now: now)
         delegate?.meshEngine(self, broadcast: signed, excluding: nil, delayMs: 0)
         return MeshFile(id: Self.messageID(for: signed), senderID: identity.peerID,
                         senderNickname: identity.nickname, fileName: fileName, mimeType: mimeType,

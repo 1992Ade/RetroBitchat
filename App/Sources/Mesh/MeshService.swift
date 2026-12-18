@@ -118,6 +118,47 @@ final class MeshService: NSObject {
         timer.resume()
         self.timer = timer
         applyEnergyMode()
+
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.enterBackground()
+        }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.transport.queue.async {
+                self.transport.isInBackground = false
+                self.maintenanceIfDue(force: true)
+            }
+        }
+    }
+
+    /// En arrière-plan, iOS suspend l'app entre deux événements Bluetooth :
+    /// les minuteries ne tournent plus. L'entretien (annonce, rattrapage,
+    /// expiration) se fait donc à chaque trame reçue, s'il est dû.
+    private var lastMaintenance = Date.distantPast
+
+    private func maintenanceIfDue(force: Bool = false) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastMaintenance) >= energyMode.announceInterval else { return }
+        lastMaintenance = now
+        engine.sendAnnounce()
+        engine.syncTick(now: now)
+        engine.retryStalledHandshakes(now: now)
+        engine.expirePeers(silentFor: Self.peerTimeout, now: now)
+        publishPeers()
+    }
+
+    private func enterBackground() {
+        // Quelques secondes pour finir d'envoyer ce qui est en cours.
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(task) }
+        transport.queue.async {
+            self.transport.isInBackground = true
+            self.engine.sendAnnounce()
+            self.transport.queue.asyncAfter(deadline: .now() + 5) {
+                DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) }
+            }
+        }
     }
 
     func setEnergyMode(_ mode: EnergyMode) {
@@ -302,6 +343,7 @@ extension MeshService: MeshEngineDelegate {
 extension MeshService: BLETransportDelegate {
     func transport(_ transport: BLETransport, didReceive data: Data, from link: MeshLinkID) {
         engine.receive(data, from: link)
+        maintenanceIfDue()
     }
 
     func transport(_ transport: BLETransport, linkDidOpen link: MeshLinkID) {
@@ -309,6 +351,7 @@ extension MeshService: BLETransportDelegate {
         engine.sendAnnounce()
         // Rattrapage auprès du nouveau voisin, une fois l'annonce passée.
         transport.queue.asyncAfter(deadline: .now() + 2) { self.engine.requestSyncNow() }
+        transport.queue.asyncAfter(deadline: .now() + 6) { self.engine.requestFileSyncNow() }
     }
 
     func transportStateDidChange(_ transport: BLETransport) {

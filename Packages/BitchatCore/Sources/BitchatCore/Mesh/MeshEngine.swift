@@ -214,7 +214,7 @@ public final class MeshEngine {
         case .noiseEncrypted? where recipientIsSelf:
             handleEncrypted(packet, now: now)
         case .fileTransfer?:
-            handlePublicFile(packet)
+            if handlePublicFile(packet) { syncStore.record(packet, now: now) }
         case .courierEnvelope? where recipientIsSelf:
             handleCourier(packet, now: now)
         default:

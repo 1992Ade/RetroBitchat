@@ -45,6 +45,12 @@ final class BLETransport: NSObject {
     }
     private var scanCycleGeneration = 0
 
+    /// En arrière-plan, les minuteries s'arrêtent : on passe en scan continu
+    /// (iOS le ralentit lui-même) pour ne pas rester bloqué en phase « pause ».
+    var isInBackground = false {
+        didSet { if isInBackground != oldValue { restartScanCycle() } }
+    }
+
     enum RadioState: Equatable {
         case unknown, poweredOff, unauthorized, unsupported, on
     }
@@ -78,8 +84,15 @@ final class BLETransport: NSObject {
     func start() {
         queue.async {
             guard self.central == nil else { return }
-            self.central = CBCentralManager(delegate: self, queue: self.queue)
-            self.peripheralManager = CBPeripheralManager(delegate: self, queue: self.queue)
+            // Identifiants de restauration : si iOS ferme l'app en arrière-plan,
+            // il la relance au prochain événement Bluetooth et nous rend nos liens.
+            self.central = CBCentralManager(delegate: self, queue: self.queue, options: [
+                CBCentralManagerOptionRestoreIdentifierKey: "retrobitchat.central",
+                CBCentralManagerOptionShowPowerAlertKey: true,
+            ])
+            self.peripheralManager = CBPeripheralManager(delegate: self, queue: self.queue, options: [
+                CBPeripheralManagerOptionRestoreIdentifierKey: "retrobitchat.peripheral",
+            ])
         }
     }
 
@@ -195,6 +208,18 @@ final class BLETransport: NSObject {
 
 extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
 
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
+        MeshDiagnostics.shared.log("↺ restauration Bluetooth : \(restored.count) lien(s) sortant(s)")
+        for peripheral in restored {
+            peripheral.delegate = self
+            outgoing[peripheral.identifier] = OutgoingLink(peripheral: peripheral)
+            if peripheral.state == .connected {
+                peripheral.discoverServices([Self.serviceUUID])
+            }
+        }
+    }
+
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         updateRadioState()
         guard central.state == .poweredOn else {
@@ -217,7 +242,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         if on {
             central.scanForPeripherals(withServices: [Self.serviceUUID],
                                        options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
-            guard tuning.scanOnSeconds > 0 else { return }  // scan permanent
+            guard tuning.scanOnSeconds > 0, !isInBackground else { return }  // scan permanent
             queue.asyncAfter(deadline: .now() + tuning.scanOnSeconds) { [weak self] in
                 self?.scanPhase(on: false, generation: generation)
             }
@@ -306,13 +331,29 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
 
 extension BLETransport: CBPeripheralManagerDelegate {
 
+    func peripheralManager(_ peripheral: CBPeripheralManager, willRestoreState dict: [String: Any]) {
+        let services = dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService] ?? []
+        if let service = services.first(where: { $0.uuid == Self.serviceUUID }),
+           let characteristic = service.characteristics?.first(where: { $0.uuid == Self.characteristicUUID }) as? CBMutableCharacteristic {
+            localCharacteristic = characteristic
+            for central in characteristic.subscribedCentrals ?? [] { subscribed[central.identifier] = central }
+            MeshDiagnostics.shared.log("↺ restauration du service : \(subscribed.count) abonné(s)")
+        }
+    }
+
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         updateRadioState()
         guard peripheral.state == .poweredOn else {
             subscribed.removeAll(); notifyBacklog.removeAll(); localCharacteristic = nil
             return
         }
-        guard localCharacteristic == nil else { return }
+        if localCharacteristic != nil {
+            // Service restauré : il suffit de reprendre l'annonce radio.
+            if !peripheral.isAdvertising {
+                peripheral.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [Self.serviceUUID]])
+            }
+            return
+        }
         let characteristic = CBMutableCharacteristic(
             type: Self.characteristicUUID,
             properties: [.notify, .write, .writeWithoutResponse, .read],

@@ -21,6 +21,10 @@ struct SyncStore {
 
     static let messageCapacity = 1000
     static let fragmentCapacity = 600
+    /// Fichiers publics gardés pour le rattrapage : nombre et volume bornés
+    /// (mémoire d'un iPhone 5s).
+    static let fileCapacity = 40
+    static let fileByteBudget = 3 * 1024 * 1024
     static let messageMaxAge: TimeInterval = 6 * 3600
     static let defaultMaxAge: TimeInterval = 900
     static let maxFutureSkew: TimeInterval = 120
@@ -30,6 +34,8 @@ struct SyncStore {
     private var messageOrder: [String] = []
     private(set) var fragments: [String: Entry] = [:]
     private var fragmentOrder: [String] = []
+    private(set) var files: [String: Entry] = [:]
+    private var fileOrder: [String] = []
 
     static func entry(for packet: BitchatPacket) -> (String, Entry) {
         let id = PacketIdUtil.computeId(packet)
@@ -54,6 +60,14 @@ struct SyncStore {
         case .message?:
             let (id, entry) = Self.entry(for: packet)
             insert(id, entry, into: &messages, order: &messageOrder, capacity: Self.messageCapacity)
+        case .fileTransfer?:
+            let (id, entry) = Self.entry(for: packet)
+            insert(id, entry, into: &files, order: &fileOrder, capacity: Self.fileCapacity)
+            // Budget en octets : on retire les plus anciens.
+            while fileOrder.count > 1,
+                  files.values.reduce(0, { $0 + $1.packet.payload.count }) > Self.fileByteBudget {
+                files[fileOrder.removeFirst()] = nil
+            }
         case .fragment?:
             let p = packet.payload
             guard p.count > 13, SyncTypeFlags.isGossipServedPayloadType(p[p.startIndex + 12]) else { return }
@@ -80,6 +94,7 @@ struct SyncStore {
         if types.contains(.announce) { out += announces.values.filter { Self.isFresh($0.packet, now: now) } }
         if types.contains(.message) { out += messages.values.filter { Self.isFresh($0.packet, now: now) } }
         if types.contains(.fragment) { out += fragments.values.filter { Self.isFresh($0.packet, now: now) } }
+        if types.contains(.fileTransfer) { out += files.values.filter { Self.isFresh($0.packet, now: now) } }
         return out
     }
 }
@@ -88,6 +103,7 @@ extension MeshEngine {
 
     static let syncMessageInterval: TimeInterval = 15
     static let syncFragmentInterval: TimeInterval = 30
+    static let syncFileInterval: TimeInterval = 60
     static let syncGCSMaxBytes = 400
     static let syncTargetFpr = 0.01
     static let syncResponseLimit = 8
@@ -103,6 +119,10 @@ extension MeshEngine {
             lastSyncRequest[1] = now
             sendSyncRequest(types: .fragment, now: now)
         }
+        if now.timeIntervalSince(lastSyncRequest[2, default: .distantPast]) >= Self.syncFileInterval {
+            lastSyncRequest[2] = now
+            sendSyncRequest(types: .fileTransfer, now: now)
+        }
     }
 
     /// Demande immédiate, par exemple quand un nouveau voisin apparaît.
@@ -111,12 +131,19 @@ extension MeshEngine {
         sendSyncRequest(types: .publicMessages, now: now)
     }
 
+    /// Demande les fichiers publics manqués (photos, vocaux).
+    public func requestFileSyncNow(now: Date = Date()) {
+        lastSyncRequest[2] = now
+        sendSyncRequest(types: .fileTransfer, now: now)
+    }
+
     func buildSyncRequest(types: SyncTypeFlags, now: Date) -> RequestSyncPacket {
         let p = GCSFilter.deriveP(targetFpr: Self.syncTargetFpr)
         var candidates = syncStore.entries(for: types, now: now)
         candidates.sort { $0.packet.timestamp > $1.packet.timestamp }  // les plus récents d'abord
         let nMax = GCSFilter.estimateMaxElements(sizeBytes: Self.syncGCSMaxBytes, p: p)
-        let cap = types == .fragment ? SyncStore.fragmentCapacity : SyncStore.messageCapacity
+        let cap = types == .fragment ? SyncStore.fragmentCapacity
+            : types == .fileTransfer ? SyncStore.fileCapacity : SyncStore.messageCapacity
         let takeN = min(candidates.count, nMax, cap)
         guard takeN > 0 else { return RequestSyncPacket(p: p, m: 1, data: Data(), types: types) }
         let params = GCSFilter.buildFilter(precomputedHashes: candidates.prefix(takeN).map(\.hash64),

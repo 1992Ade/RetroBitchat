@@ -359,6 +359,24 @@ struct MeshEngineTests {
         #expect(files(b).count == 1)                     // B n'a vu que la photo publique
     }
 
+    @Test func latecomerCatchesUpOnFiles() throws {
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B"), c = net.add("C")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        let photo = CCRandom.bytes(5_000)
+        _ = a.engine.sendPublicFile(photo, fileName: "plan.jpg", mimeType: "image/jpeg")
+        net.run()
+
+        net.connect("B", "C")
+        c.engine.requestSyncNow()        // annonces et messages d'abord
+        c.engine.requestFileSyncNow()    // puis les fichiers
+        net.run()
+        let got = c.events.compactMap { e -> MeshFile? in if case .file(let f) = e { return f } else { return nil } }
+        #expect(got.map(\.content) == [photo])
+        #expect(got.first?.senderNickname == "A")
+    }
+
     @Test func ed25519MatchesRFC8032() throws {
         // RFC 8032 §7.1, test 1 (message vide)
         let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)
