@@ -7,7 +7,7 @@
 
 import Foundation
 
-enum NostrKind: Int {
+public enum NostrKind: Int {
     case metadata = 0
     case textNote = 1
     case seal = 13            // NIP-17

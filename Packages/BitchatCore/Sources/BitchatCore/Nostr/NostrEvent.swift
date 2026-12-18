@@ -8,16 +8,16 @@ import Foundation
 import Security
 
 /// Nostr Event structure
-struct NostrEvent: Codable, Sendable {
-    var id: String
-    let pubkey: String
-    let created_at: Int
-    let kind: Int
-    let tags: [[String]]
-    let content: String
-    var sig: String?
+public struct NostrEvent: Codable, Sendable {
+    public var id: String
+    public let pubkey: String
+    public let created_at: Int
+    public let kind: Int
+    public let tags: [[String]]
+    public let content: String
+    public var sig: String?
     
-    init(
+    public init(
         pubkey: String,
         createdAt: Date,
         kind: NostrKind,
@@ -33,7 +33,7 @@ struct NostrEvent: Codable, Sendable {
         self.id = "" // Will be set during signing
     }
     
-    init(from dict: [String: Any]) throws {
+    public init(from dict: [String: Any]) throws {
         guard let pubkey = dict["pubkey"] as? String,
               let createdAt = dict["created_at"] as? Int,
               let kind = dict["kind"] as? Int,
@@ -119,7 +119,7 @@ struct NostrEvent: Codable, Sendable {
     /// Validate that the event ID and Schnorr signature match the content and pubkey.
     /// Returns false when the signature is missing, malformed, non-canonical hex,
     /// or does not verify.
-    func isValidSignature() -> Bool {
+    public func isValidSignature() -> Bool {
         guard let sig = sig,
               sig.utf8.count == 128,
               pubkey.utf8.count == 64,
@@ -329,7 +329,7 @@ struct NostrEvent: Codable, Sendable {
 
     /// JSON de l'événement complet (relais). Écrit à la main : `.withoutEscapingSlashes`
     /// n'existe qu'à partir d'iOS 13.
-    func jsonString() throws -> String {
+    public func jsonString() throws -> String {
         var out = "{\"id\":" + Self.jsonQuote(id)
         out += ",\"pubkey\":" + Self.jsonQuote(pubkey)
         out += ",\"created_at\":\(created_at),\"kind\":\(kind),\"tags\":["
@@ -363,7 +363,7 @@ struct NostrEvent: Codable, Sendable {
     }
 }
 
-enum NostrError: Error {
+public enum NostrError: Error {
     case invalidPublicKey
     case invalidEvent
     case invalidCiphertext
