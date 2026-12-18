@@ -163,6 +163,7 @@ public final class MeshEngine {
         guard let signed = identity.sign(base) else { return nil }
         markSeen(Self.messageID(for: signed), now: now)
         syncStore.record(signed, now: now)
+        MeshDiagnostics.shared.log("→ \(MeshDiagnostics.typeName(type.rawValue)) (\(payload.count) o)")
         delegate?.meshEngine(self, broadcast: signed, excluding: nil, delayMs: 0)
         return signed
     }
@@ -171,7 +172,10 @@ public final class MeshEngine {
 
     /// Traite une trame reçue sur un lien.
     public func receive(_ data: Data, from link: MeshLinkID, now: Date = Date()) {
-        guard let packet = BinaryProtocol.decode(data) else { return }
+        guard let packet = BinaryProtocol.decode(data) else {
+            MeshDiagnostics.shared.log("✗ trame illisible (\(data.count) o, début \(data.prefix(4).hexEncodedString())) sur \(link.prefix(10))")
+            return
+        }
         handle(packet, from: link, now: now, depth: 0, relay: true)
     }
 
@@ -182,6 +186,9 @@ public final class MeshEngine {
         let id = Self.messageID(for: packet)
         guard !isSeen(id, now: now) else { return }
         markSeen(id, now: now)
+        if packet.type != MessageType.fragment.rawValue {
+            MeshDiagnostics.shared.log("← \(MeshDiagnostics.typeName(packet.type)) de \(packet.senderID.hexEncodedString().prefix(8)) (\(packet.payload.count) o, ttl \(packet.ttl)\(depth > 0 ? ", réassemblé" : ""))")
+        }
 
         let recipientIsSelf = packet.recipientID == identity.peerIDData
 
@@ -226,6 +233,12 @@ public final class MeshEngine {
 
     @discardableResult
     private func handleAnnounce(_ packet: BitchatPacket, now: Date) -> Bool {
+        let ok = acceptAnnounce(packet, now: now)
+        if !ok { MeshDiagnostics.shared.log("  ✗ announce rejeté (format, identifiant ou signature)") }
+        return ok
+    }
+
+    private func acceptAnnounce(_ packet: BitchatPacket, now: Date) -> Bool {
         guard let announce = AnnouncementPacket.decode(from: packet.payload),
               announce.noisePublicKey.count == 32,
               // L'identifiant doit découler de la clé Noise annoncée.
@@ -252,6 +265,12 @@ public final class MeshEngine {
     @discardableResult
     private func handlePublicMessage(_ packet: BitchatPacket) -> Bool {
         let isBroadcast = packet.recipientID.map { $0.allSatisfy { $0 == 0xFF } } ?? true
+        let claimed = PeerID(hexData: packet.senderID)
+        if peers[claimed.id] == nil {
+            MeshDiagnostics.shared.log("  ✗ message d'un pair inconnu (pas encore d'announce valide)")
+        } else if let p = peers[claimed.id], !verify(packet, signingKey: p.signingPublicKey) {
+            MeshDiagnostics.shared.log("  ✗ message : signature invalide")
+        }
         guard isBroadcast,
               case let senderID = PeerID(hexData: packet.senderID),
               var peer = peers[senderID.id],

@@ -9,7 +9,7 @@ import UIKit
 
 final class SettingsViewController: UITableViewController {
 
-    private enum Row: Int, CaseIterable { case nickname, energy, fingerprint, capabilities, about }
+    private enum Row: Int, CaseIterable { case nickname, energy, fingerprint, capabilities, journal, about }
 
     init() { super.init(style: .grouped) }
     required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
@@ -47,6 +47,9 @@ final class SettingsViewController: UITableViewController {
         case .capabilities:
             cell.textLabel?.text = "Capacités de cet appareil"
             cell.accessoryType = .disclosureIndicator
+        case .journal:
+            cell.textLabel?.text = "Journal de diagnostic"
+            cell.accessoryType = .disclosureIndicator
         case .about:
             cell.textLabel?.text = "À propos"
             cell.accessoryType = .disclosureIndicator
@@ -62,6 +65,8 @@ final class SettingsViewController: UITableViewController {
         case .fingerprint: break
         case .capabilities:
             navigationController?.pushViewController(CapabilitiesViewController(), animated: true)
+        case .journal:
+            navigationController?.pushViewController(DiagnosticsViewController(), animated: true)
         case .about:
             let alert = UIAlertController(
                 title: "RetroBitchat",

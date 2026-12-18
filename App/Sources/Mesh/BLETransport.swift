@@ -96,18 +96,33 @@ final class BLETransport: NSObject {
             let linkID = Self.outgoingLinkID(id)
             guard linkID != excluding, let characteristic = link.characteristic else { continue }
             let limit = link.peripheral.maximumWriteValueLength(for: .withoutResponse)
-            for frame in MeshFraming.frames(for: packet, linkLimit: limit) {
-                write(frame, to: id, characteristic: characteristic)
+            let frames = MeshFraming.frames(for: packet, linkLimit: limit)
+            schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
+                self?.write(frame, to: id, characteristic: characteristic)
             }
         }
-        guard let characteristic = localCharacteristic else { return }
-        for (id, central) in subscribed {
-            guard Self.incomingLinkID(id) != excluding else { continue }
-            for frame in MeshFraming.frames(for: packet, linkLimit: central.maximumUpdateValueLength) {
-                if !notifyBacklog.isEmpty
-                    || !peripheralManager.updateValue(frame, for: characteristic, onSubscribedCentrals: [central]) {
-                    notifyBacklog.append((frame, central))
-                }
+        for (id, central) in subscribed where Self.incomingLinkID(id) != excluding {
+            notify(packet, to: central)
+        }
+    }
+
+    /// Envoie les trames d'un paquet ; les fragments sont espacés comme dans bitchat.
+    private func schedule(_ frames: [Data], spacingMs: Int, _ send: @escaping (Data) -> Void) {
+        guard frames.count > 1 else { frames.first.map(send); return }
+        for (i, frame) in frames.enumerated() {
+            if i == 0 { send(frame); continue }
+            queue.asyncAfter(deadline: .now() + .milliseconds(i * spacingMs)) { send(frame) }
+        }
+    }
+
+    private func notify(_ packet: BitchatPacket, to central: CBCentral) {
+        let frames = MeshFraming.frames(for: packet, linkLimit: central.maximumUpdateValueLength)
+        schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
+            guard let self = self, let characteristic = self.localCharacteristic,
+                  self.subscribed[central.identifier] != nil else { return }
+            if !self.notifyBacklog.isEmpty
+                || !self.peripheralManager.updateValue(frame, for: characteristic, onSubscribedCentrals: [central]) {
+                self.notifyBacklog.append((frame, central))
             }
         }
     }
@@ -117,19 +132,14 @@ final class BLETransport: NSObject {
         for (id, out) in outgoing where Self.outgoingLinkID(id) == link {
             guard let characteristic = out.characteristic else { return }
             let limit = out.peripheral.maximumWriteValueLength(for: .withoutResponse)
-            for frame in MeshFraming.frames(for: packet, linkLimit: limit) {
-                write(frame, to: id, characteristic: characteristic)
+            let frames = MeshFraming.frames(for: packet, linkLimit: limit)
+            schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
+                self?.write(frame, to: id, characteristic: characteristic)
             }
             return
         }
-        guard let characteristic = localCharacteristic else { return }
         for (id, central) in subscribed where Self.incomingLinkID(id) == link {
-            for frame in MeshFraming.frames(for: packet, linkLimit: central.maximumUpdateValueLength) {
-                if !notifyBacklog.isEmpty
-                    || !peripheralManager.updateValue(frame, for: characteristic, onSubscribedCentrals: [central]) {
-                    notifyBacklog.append((frame, central))
-                }
-            }
+            notify(packet, to: central)
             return
         }
     }
@@ -248,6 +258,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        MeshDiagnostics.shared.log("⇄ lien sortant fermé\(error.map { " (\($0.localizedDescription))" } ?? "")")
         connecting.remove(peripheral.identifier)
         outgoing[peripheral.identifier] = nil
         delegate?.transportStateDidChange(self)
@@ -270,6 +281,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         let id = peripheral.identifier
         connecting.remove(id)
         outgoing[id, default: OutgoingLink(peripheral: peripheral)].characteristic = characteristic
+        MeshDiagnostics.shared.log("⇄ lien sortant ouvert (écriture max \(peripheral.maximumWriteValueLength(for: .withoutResponse)) o)")
         delegate?.transportStateDidChange(self)
         delegate?.transport(self, linkDidOpen: Self.outgoingLinkID(id))
     }
@@ -322,6 +334,7 @@ extension BLETransport: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didSubscribeTo characteristic: CBCharacteristic) {
         subscribed[central.identifier] = central
+        MeshDiagnostics.shared.log("⇄ lien entrant ouvert (notification max \(central.maximumUpdateValueLength) o)")
         delegate?.transportStateDidChange(self)
         delegate?.transport(self, linkDidOpen: Self.incomingLinkID(central.identifier))
     }

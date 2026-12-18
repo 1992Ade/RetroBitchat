@@ -19,9 +19,21 @@ public enum MeshFraming {
         + BinaryProtocol.senderIDSize + BinaryProtocol.recipientIDSize + 13
     static let minimumChunkSize = 64
 
+    /// Comme bitchat : seuls les paquets Noise (poignée de main, chiffrés) sont
+    /// bourrés ; le reste part à sa taille réelle, donc souvent en une seule trame.
+    public static func padsFrame(_ type: UInt8) -> Bool {
+        type == MessageType.noiseEncrypted.rawValue || type == MessageType.noiseHandshake.rawValue
+    }
+
+    /// Espacement entre fragments, comme bitchat (ms).
+    public static func fragmentSpacingMs(for packet: BitchatPacket) -> Int {
+        let directed = packet.recipientID.map { !$0.allSatisfy { $0 == 0xFF } } ?? false
+        return directed ? 25 : 30
+    }
+
     /// Trames prêtes à écrire sur un lien qui accepte au plus `linkLimit` octets.
     public static func frames(for packet: BitchatPacket, linkLimit: Int) -> [Data] {
-        guard let whole = packet.toBinaryData(padding: true) else { return [] }
+        guard let whole = packet.toBinaryData(padding: padsFrame(packet.type)) else { return [] }
         if whole.count <= linkLimit { return [whole] }
         let chunk = max(minimumChunkSize, linkLimit - fragmentFrameOverhead)
         return fragmentPackets(for: packet, encoded: whole, chunkSize: chunk)
