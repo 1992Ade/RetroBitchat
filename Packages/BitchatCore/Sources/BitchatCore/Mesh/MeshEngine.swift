@@ -63,6 +63,7 @@ public enum MeshEvent: Equatable {
     case privateMessage(MeshPrivateMessage)
     case deliveryUpdate(messageID: String, peerID: PeerID, state: MeshDeliveryState)
     case sessionEstablished(PeerID)
+    case file(MeshFile)
 }
 
 public protocol MeshEngineDelegate: AnyObject {
@@ -205,6 +206,8 @@ public final class MeshEngine {
             handleHandshake(packet, now: now)
         case .noiseEncrypted? where recipientIsSelf:
             handleEncrypted(packet, now: now)
+        case .fileTransfer?:
+            handlePublicFile(packet)
         case .courierEnvelope? where recipientIsSelf:
             handleCourier(packet, now: now)
         default:

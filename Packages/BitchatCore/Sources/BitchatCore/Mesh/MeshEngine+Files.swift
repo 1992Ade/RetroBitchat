@@ -1,0 +1,98 @@
+//
+// MeshEngine+Files.swift
+// BitchatCore (RetroBitchat)
+//
+// Fichiers sur le mesh (photos, messages vocaux), compatibles bitchat :
+//   - public : paquet FILE_TRANSFER 0x22 (format v2), signé, diffusé ;
+//   - privé : NoisePayload 0x20 dans la session Noise, paquet 0x11 en v2.
+// Le contenu est un BitchatFilePacket (nom, taille, MIME, données) et part
+// en fragments. Limite : 1 Mio, mais en pratique le BLE d'un vieil iPhone
+// avance à quelques Ko/s : l'interface compresse fortement.
+//
+
+import Foundation
+
+public struct MeshFile: Equatable {
+    public let id: String
+    public let senderID: PeerID
+    public let senderNickname: String
+    public let fileName: String
+    public let mimeType: String
+    public let content: Data
+    public let timestamp: Date
+    public let isOwn: Bool
+    /// nil = salon public ; sinon le correspondant de la conversation privée.
+    public let privatePeer: PeerID?
+
+    public var isImage: Bool { mimeType.hasPrefix("image/") }
+    public var isAudio: Bool { mimeType.hasPrefix("audio/") }
+}
+
+extension MeshEngine {
+
+    /// Envoie un fichier à tout le salon.
+    @discardableResult
+    public func sendPublicFile(_ content: Data, fileName: String, mimeType: String, now: Date = Date()) -> MeshFile? {
+        let file = BitchatFilePacket(fileName: fileName, fileSize: UInt64(content.count),
+                                     mimeType: mimeType, content: content)
+        guard content.count <= FileTransferLimits.maxPayloadBytes, let payload = file.encode() else { return nil }
+        let base = BitchatPacket(type: MessageType.fileTransfer.rawValue, senderID: identity.peerIDData,
+                                 recipientID: nil, timestamp: UInt64(now.timeIntervalSince1970 * 1000),
+                                 payload: payload, signature: nil, ttl: RelayPolicy.maxTTL, version: 2)
+        guard let signed = identity.sign(base) else { return nil }
+        markSeen(Self.messageID(for: signed), now: now)
+        delegate?.meshEngine(self, broadcast: signed, excluding: nil, delayMs: 0)
+        return MeshFile(id: Self.messageID(for: signed), senderID: identity.peerID,
+                        senderNickname: identity.nickname, fileName: fileName, mimeType: mimeType,
+                        content: content, timestamp: now, isOwn: true, privatePeer: nil)
+    }
+
+    /// Envoie un fichier chiffré à un pair (session Noise ouverte au besoin).
+    @discardableResult
+    public func sendPrivateFile(_ content: Data, fileName: String, mimeType: String,
+                                to peerID: PeerID, now: Date = Date()) -> MeshFile? {
+        let file = BitchatFilePacket(fileName: fileName, fileSize: UInt64(content.count),
+                                     mimeType: mimeType, content: content)
+        guard content.count <= FileTransferLimits.maxPayloadBytes, let tlv = file.encode() else { return nil }
+        let payload = NoisePayload(type: .privateFile, data: tlv).encode()
+        _ = deliverPrivatePayload(payload, messageID: nil, to: peerID, now: now)
+        return MeshFile(id: UUID().uuidString, senderID: identity.peerID, senderNickname: identity.nickname,
+                        fileName: fileName, mimeType: mimeType, content: content, timestamp: now,
+                        isOwn: true, privatePeer: peerID)
+    }
+
+    // MARK: - Réception
+
+    @discardableResult
+    func handlePublicFile(_ packet: BitchatPacket) -> Bool {
+        let isBroadcast = packet.recipientID.map { $0.allSatisfy { $0 == 0xFF } } ?? true
+        let sender = PeerID(hexData: packet.senderID)
+        guard isBroadcast,
+              let peer = knownPeers.first(where: { $0.peerID == sender }),
+              verify(packet, signingKey: peer.signingPublicKey),
+              let file = BitchatFilePacket.decode(packet.payload) else { return false }
+        delegate?.meshEngine(self, didProduce: .file(MeshFile(
+            id: Self.messageID(for: packet), senderID: sender, senderNickname: peer.nickname,
+            fileName: Self.safeFileName(file.fileName), mimeType: file.mimeType ?? "application/octet-stream",
+            content: file.content, timestamp: Date(timeIntervalSince1970: TimeInterval(packet.timestamp) / 1000),
+            isOwn: false, privatePeer: nil)))
+        return true
+    }
+
+    func handlePrivateFile(_ data: Data, from sender: PeerID, timestamp: UInt64) {
+        guard let file = BitchatFilePacket.decode(data) else { return }
+        delegate?.meshEngine(self, didProduce: .file(MeshFile(
+            id: UUID().uuidString, senderID: sender, senderNickname: nickname(for: sender),
+            fileName: Self.safeFileName(file.fileName), mimeType: file.mimeType ?? "application/octet-stream",
+            content: file.content, timestamp: Date(timeIntervalSince1970: TimeInterval(timestamp) / 1000),
+            isOwn: false, privatePeer: sender)))
+    }
+
+    /// Nom de fichier sans chemin ni caractères dangereux.
+    static func safeFileName(_ name: String?) -> String {
+        let leaf = ((name ?? "fichier") as NSString).lastPathComponent
+        let cleaned = leaf.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != "/" && $0 != "\\" }
+        let result = String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespaces)
+        return result.isEmpty || result.hasPrefix(".") ? "fichier" : String(result.prefix(80))
+    }
+}

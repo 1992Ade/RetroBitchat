@@ -70,7 +70,8 @@ extension MeshEngine {
             timestamp: UInt64(now.timeIntervalSince1970 * 1000),
             payload: payload,
             signature: nil,
-            ttl: RelayPolicy.maxTTL)
+            ttl: RelayPolicy.maxTTL,
+            version: payload.count > 60_000 ? 2 : 1)  // v2 : longueur sur 4 octets (fichiers)
         markSeen(Self.messageID(for: packet), now: now)
         delegate?.meshEngine(self, broadcast: packet, excluding: nil, delayMs: 0)
     }
@@ -176,8 +177,10 @@ extension MeshEngine {
             if let id = String(data: payload.data, encoding: .utf8) {
                 delegate?.meshEngine(self, didProduce: .deliveryUpdate(messageID: id, peerID: sender, state: .read))
             }
+        case .privateFile?:
+            handlePrivateFile(payload.data, from: sender, timestamp: packet.timestamp)
         default:
-            break  // fichiers privés etc. : phase 7
+            break
         }
     }
 

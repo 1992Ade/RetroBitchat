@@ -327,6 +327,38 @@ struct MeshEngineTests {
         #expect(b.engine.carriedMailCount == 0)
     }
 
+    @Test func filesTravelPubliclyAndPrivatelyAcrossRelay() throws {
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B"), c = net.add("C")
+        net.connect("A", "B"); net.connect("B", "C")
+        for n in [a, b, c] { n.engine.sendAnnounce() }
+        net.run()
+
+        func files(_ n: SimNetwork.Node) -> [MeshFile] {
+            n.events.compactMap { if case .file(let f) = $0 { return f } else { return nil } }
+        }
+
+        // Photo publique (données aléatoires : incompressibles, ~20 Ko → >100 fragments).
+        let photo = CCRandom.bytes(20_000)
+        _ = try #require(a.engine.sendPublicFile(photo, fileName: "../../photo.jpg", mimeType: "image/jpeg"))
+        net.run()
+        let gotC = try #require(files(c).first)
+        #expect(gotC.content == photo && gotC.isImage && gotC.privatePeer == nil)
+        #expect(gotC.fileName == "photo.jpg")            // chemin neutralisé
+        #expect(gotC.senderNickname == "A")
+        #expect(files(b).count == 1)
+
+        // Vocal privé de A vers C : seul C le reçoit.
+        let voice = CCRandom.bytes(70_000)              // > 64 Ko : paquet chiffré en v2
+        _ = a.engine.sendPrivateFile(voice, fileName: "vocal.m4a", mimeType: "audio/mp4",
+                                     to: c.engine.identity.peerID)
+        net.run()
+        let privateFiles = files(c).filter { $0.privatePeer != nil }
+        #expect(privateFiles.count == 1)
+        #expect(privateFiles.first?.content == voice && privateFiles.first?.isAudio == true)
+        #expect(files(b).count == 1)                     // B n'a vu que la photo publique
+    }
+
     @Test func ed25519MatchesRFC8032() throws {
         // RFC 8032 §7.1, test 1 (message vide)
         let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)
