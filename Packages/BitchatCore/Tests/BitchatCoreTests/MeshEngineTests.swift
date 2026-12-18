@@ -296,6 +296,37 @@ struct MeshEngineTests {
         }
     }
 
+    @Test func courierCarriesMessageToPeerWhoWasAway() throws {
+        // A, B, C se croisent ; C part. A écrit à C, B porte le message, puis recroise C.
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B"), c = net.add("C")
+        net.connect("A", "B"); net.connect("B", "C")
+        for n in [a, b, c] { n.engine.sendAnnounce() }
+        net.run()
+
+        net.links.remove("B|C")                                    // C s'éloigne
+        let later = Date().addingTimeInterval(NoisePeerSession.handshakeTimeout + 1)
+        a.engine.expirePeers(silentFor: 0, now: later)              // A ne voit plus personne…
+        b.engine.sendAnnounce(); net.run()                           // …sauf B qui est toujours là
+
+        let cID = c.engine.identity.peerID
+        let sent = try #require(a.engine.sendPrivateMessage("on se retrouve au refuge", to: cID))
+        net.run()                                                    // poignée de main sans réponse
+        a.engine.retryStalledHandshakes(now: later.addingTimeInterval(NoisePeerSession.handshakeTimeout + 1))
+        net.run()
+        #expect(a.events.contains(.deliveryUpdate(messageID: sent.id, peerID: cID, state: .carried)))
+        #expect(b.engine.carriedMailCount == 1)
+        // B ne peut pas lire ce qu'il porte.
+        #expect(!b.events.contains { if case .privateMessage = $0 { return true } else { return false } })
+
+        net.connect("B", "C")                                        // C revient près de B
+        c.engine.sendAnnounce(); net.run()
+        let got = c.events.compactMap { e -> MeshPrivateMessage? in if case .privateMessage(let m) = e { return m } else { return nil } }
+        #expect(got.map(\.text) == ["on se retrouve au refuge"])
+        #expect(got.first?.peerID == a.engine.identity.peerID)
+        #expect(b.engine.carriedMailCount == 0)
+    }
+
     @Test func ed25519MatchesRFC8032() throws {
         // RFC 8032 §7.1, test 1 (message vide)
         let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)

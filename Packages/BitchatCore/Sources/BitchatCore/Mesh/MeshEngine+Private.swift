@@ -85,8 +85,18 @@ extension MeshEngine {
     public func retryStalledHandshakes(now: Date = Date()) {
         for (key, session) in sessions where session.isStale(now: now) {
             sessions[key] = nil
-            if pendingPrivate[key]?.isEmpty == false {
-                startHandshake(with: PeerID(str: key), now: now)
+            guard let queued = pendingPrivate[key], !queued.isEmpty else { continue }
+            let peerID = PeerID(str: key)
+            if knownPeers.contains(where: { $0.peerID == peerID }) {
+                startHandshake(with: peerID, now: now)
+            } else {
+                // Hors de portée : on confie les messages au courrier.
+                pendingPrivate[key] = nil
+                for item in queued where !item.id.isEmpty {
+                    let carriers = depositCourierMail(typedPayload: item.payload, to: peerID, now: now)
+                    delegate?.meshEngine(self, didProduce: .deliveryUpdate(
+                        messageID: item.id, peerID: peerID, state: carriers > 0 ? .carried : .failed))
+                }
             }
         }
     }

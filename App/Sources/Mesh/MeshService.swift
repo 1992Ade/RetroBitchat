@@ -123,7 +123,7 @@ final class MeshService: NSObject {
         guard var list = conversations[peerID.id],
               let index = list.lastIndex(where: { $0.id == messageID && $0.isOwn }) else { return }
         // Ne jamais reculer (ex. « lu » puis « délivré » arrivé en retard).
-        let rank: [MeshDeliveryState: Int] = [.failed: 0, .sending: 1, .sent: 2, .delivered: 3, .read: 4]
+        let rank: [MeshDeliveryState: Int] = [.failed: 0, .sending: 1, .sent: 2, .carried: 2, .delivered: 3, .read: 4]
         guard (rank[state] ?? 0) > (rank[list[index].state] ?? 0) else { return }
         list[index].state = state
         conversations[peerID.id] = list

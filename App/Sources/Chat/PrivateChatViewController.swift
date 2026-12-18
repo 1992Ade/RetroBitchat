@@ -107,6 +107,7 @@ final class PrivateChatViewController: UIViewController {
         switch state {
         case .sending: return "⏳ connexion…"
         case .sent: return "✓ envoyé"
+        case .carried: return "📦 confié au courrier"
         case .delivered: return "✓✓ reçu"
         case .read: return "✓✓ lu"
         case .failed: return "⚠︎ échec"

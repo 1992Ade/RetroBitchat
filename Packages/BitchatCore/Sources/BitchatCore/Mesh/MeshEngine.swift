@@ -39,6 +39,7 @@ public struct MeshPublicMessage: Equatable {
 public enum MeshDeliveryState: Equatable {
     case sending      // en attente de session Noise
     case sent         // chiffré et envoyé sur le mesh
+    case carried      // confié au courrier (destinataire hors de portée)
     case delivered    // accusé de réception reçu
     case read         // lu par le destinataire
     case failed
@@ -99,6 +100,12 @@ public final class MeshEngine {
     var syncStore = SyncStore()
     var lastSyncRequest: [Int: Date] = [:]
     var syncResponses: [MeshLinkID: [Date]] = [:]
+
+    // Courrier
+    var courierMailbox = CourierMailbox()
+    var openedCourierIDs: Set<String> = []
+    /// Clés Noise des pairs déjà vus (gardées après leur départ, pour le courrier).
+    var noiseKeyDirectory: [String: Data] = [:]
 
     public init(identity: MeshIdentity) {
         self.identity = identity
@@ -195,6 +202,8 @@ public final class MeshEngine {
             handleHandshake(packet, now: now)
         case .noiseEncrypted? where recipientIsSelf:
             handleEncrypted(packet, now: now)
+        case .courierEnvelope? where recipientIsSelf:
+            handleCourier(packet, now: now)
         default:
             break  // non géré ici, mais relayé pour les autres clients
         }
@@ -228,6 +237,8 @@ public final class MeshEngine {
         let changed = peers[key].map { $0.nickname != peer.nickname } ?? true
         peers[key] = peer
         if changed { delegate?.meshEngine(self, didProduce: .peerUpdated(peer)) }
+        noiseKeyDirectory[key] = announce.noisePublicKey
+        handOverCourierMail(to: peer, now: now)
         return true
     }
 
