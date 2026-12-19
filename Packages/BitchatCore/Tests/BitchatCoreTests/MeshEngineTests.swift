@@ -254,7 +254,8 @@ struct MeshEngineTests {
         let collector = Collector()
         a.engine.delegate = collector
         a.engine.sendAnnounce()
-        let announce = try #require(AnnouncementPacket.decode(from: try #require(collector.packets.first).payload))
+        let first = try #require(collector.packets.first)
+        let announce = try #require(AnnouncementPacket.decode(from: first.payload))
         #expect(announce.capabilities?.contains(.privateMedia) == true)
     }
 
