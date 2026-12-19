@@ -71,6 +71,10 @@ final class BLETransport: NSObject {
     }
     private var outgoing: [UUID: OutgoingLink] = [:]
     private var connecting: Set<UUID> = []
+    /// Téléphones déjà signalés au journal, et dernière tentative de connexion
+    /// (avec les doublons de scan, un même téléphone est vu plusieurs fois par seconde).
+    private var seenPeripherals: Set<UUID> = []
+    private var lastConnectAttempt: [UUID: Date] = [:]
 
     // Liens où l'on est périphérique : centraux abonnés.
     private var subscribed: [UUID: CBCentral] = [:]
@@ -272,9 +276,13 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         MeshDiagnostics.shared.log("↺ restauration Bluetooth : \(restored.count) lien(s) sortant(s)")
         for peripheral in restored {
             peripheral.delegate = self
-            outgoing[peripheral.identifier] = OutgoingLink(peripheral: peripheral)
             if peripheral.state == .connected {
+                outgoing[peripheral.identifier] = OutgoingLink(peripheral: peripheral)
                 peripheral.discoverServices([Self.serviceUUID])
+            } else {
+                // Avant : gardé dans `outgoing` sans caractéristique, ce
+                // téléphone n'était plus jamais reconnecté. Le scan le retrouvera.
+                central.cancelPeripheralConnection(peripheral)
             }
         }
     }
@@ -299,8 +307,12 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
     private func scanPhase(on: Bool, generation: Int) {
         guard generation == scanCycleGeneration, let central = central, central.state == .poweredOn else { return }
         if on {
+            // Doublons autorisés au premier plan, comme l'officiel. Sans eux,
+            // iOS ne signale chaque téléphone qu'une fois par scan : après la
+            // fermeture d'un lien, il n'était plus jamais revu (aucun pair).
+            // En arrière-plan, iOS les regroupe de toute façon.
             central.scanForPeripherals(withServices: [Self.serviceUUID],
-                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: !isInBackground])
             guard tuning.scanOnSeconds > 0, !isInBackground else { return }  // scan permanent
             queue.asyncAfter(deadline: .now() + tuning.scanOnSeconds) { [weak self] in
                 self?.scanPhase(on: false, generation: generation)
@@ -316,9 +328,14 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let id = peripheral.identifier
+        if seenPeripherals.insert(id).inserted {
+            MeshDiagnostics.shared.log("◎ appareil bitchat repéré (signal \(RSSI.intValue) dBm)")
+        }
         guard outgoing[id] == nil, !connecting.contains(id),
               outgoing.count + connecting.count < tuning.maxOutgoingLinks,
               RSSI.intValue > -95, RSSI.intValue != 127 else { return }
+        if let last = lastConnectAttempt[id], Date().timeIntervalSince(last) < 2 { return }
+        lastConnectAttempt[id] = Date()
         connecting.insert(id)
         outgoing[id] = OutgoingLink(peripheral: peripheral)
         peripheral.delegate = self
@@ -326,6 +343,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         // Abandon si la connexion n'aboutit pas.
         queue.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self = self, self.connecting.contains(id) else { return }
+            MeshDiagnostics.shared.log("✗ connexion sortante abandonnée : pas de réponse en 10 s")
             self.connecting.remove(id)
             self.outgoing[id] = nil
             central.cancelPeripheralConnection(peripheral)
@@ -337,6 +355,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        MeshDiagnostics.shared.log("✗ connexion sortante échouée\(error.map { " (\($0.localizedDescription))" } ?? "")")
         connecting.remove(peripheral.identifier)
         outgoing[peripheral.identifier] = nil
     }
@@ -346,10 +365,14 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         connecting.remove(peripheral.identifier)
         outgoing[peripheral.identifier] = nil
         delegate?.transportStateDidChange(self)
+        // En arrière-plan, iOS ne signale pas deux fois le même téléphone dans
+        // un scan : on le relance pour pouvoir se reconnecter.
+        if isInBackground { restartScanCycle() }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+            MeshDiagnostics.shared.log("✗ lien sortant : service bitchat introuvable\(error.map { " (\($0.localizedDescription))" } ?? "")")
             central.cancelPeripheralConnection(peripheral)
             return
         }
@@ -358,6 +381,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard let characteristic = service.characteristics?.first(where: { $0.uuid == Self.characteristicUUID }) else {
+            MeshDiagnostics.shared.log("✗ lien sortant : caractéristique bitchat introuvable\(error.map { " (\($0.localizedDescription))" } ?? "")")
             central.cancelPeripheralConnection(peripheral)
             return
         }
@@ -381,6 +405,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
         if invalidatedServices.contains(where: { $0.uuid == Self.serviceUUID }) {
+            MeshDiagnostics.shared.log("⇄ lien sortant : l'autre téléphone a republié son service, on se reconnectera")
             central.cancelPeripheralConnection(peripheral)
         }
     }
