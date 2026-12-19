@@ -220,7 +220,15 @@ final class MeshService: NSObject {
         NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
     }
 
+    /// État d'envoi des fichiers privés (accusés de bitchat).
+    private(set) var fileDelivery: [String: MeshDeliveryState] = [:]
+
     private func updateDelivery(_ messageID: String, peerID: PeerID, state: MeshDeliveryState) {
+        if messageID.hasPrefix("media-"), privateFiles[peerID.id]?.contains(where: { $0.id == messageID }) == true {
+            fileDelivery[messageID] = state
+            NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
+            return
+        }
         guard var list = conversations[peerID.id],
               let index = list.lastIndex(where: { $0.id == messageID && $0.isOwn }) else { return }
         // Ne jamais reculer (ex. « lu » puis « délivré » arrivé en retard).

@@ -12,8 +12,9 @@ import BitchatCore
 
 enum MediaLimits {
     /// Le BLE d'un vieil iPhone avance à quelques Ko/s : on vise petit.
-    static let photoMaxDimension: CGFloat = 800
-    static let photoJPEGQuality: CGFloat = 0.5
+    // Comme bitchat : 448 px, JPEG 0,82.
+    static let photoMaxDimension: CGFloat = 448
+    static let photoJPEGQuality: CGFloat = 0.82
     static let voiceMaxSeconds: TimeInterval = 60
 }
 
@@ -230,7 +231,7 @@ final class AttachmentFlow: NSObject, UIImagePickerControllerDelegate, UINavigat
 
     private func recordVoice() {
         let recorder = VoiceRecorderController()
-        recorder.onFinish = { [send] data in send(data, "vocal.m4a", "audio/mp4") }
+        recorder.onFinish = { [send] data in send(data, "voice_\(UUID().uuidString).m4a", "audio/mp4") }
         host?.present(UINavigationController(rootViewController: recorder), animated: true)
         retainSelf = nil
     }
@@ -239,7 +240,7 @@ final class AttachmentFlow: NSObject, UIImagePickerControllerDelegate, UINavigat
                                didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         picker.dismiss(animated: true)
         if let image = info[.originalImage] as? UIImage, let data = MediaStore.compressPhoto(image) {
-            send(data, "photo.jpg", "image/jpeg")
+            send(data, "img_\(UUID().uuidString).jpg", "image/jpeg")
         }
         retainSelf = nil
     }

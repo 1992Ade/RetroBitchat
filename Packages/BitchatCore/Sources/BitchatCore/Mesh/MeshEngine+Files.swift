@@ -12,6 +12,42 @@
 
 import Foundation
 
+/// Identifiant stable d'un média privé, identique à bitchat : sert d'accusé
+/// de réception. N'existe que pour les noms « img_<UUID>.jpg » et
+/// « voice_<UUID ou 16 hex>.m4a ».
+public enum PrivateMediaMessageIdentity {
+    static let domain = Data("bitchat-private-media-message-v1".utf8)
+
+    public static func stableID(senderPeerID: PeerID, recipientPeerID: PeerID, fileName: String?) -> String? {
+        guard let fileName = fileName, !fileName.isEmpty else { return nil }
+        let leafName = (fileName as NSString).lastPathComponent
+        guard leafName == fileName else { return nil }
+        let path = leafName as NSString
+        let stem = path.deletingPathExtension
+        let ext = path.pathExtension.lowercased()
+        if stem.hasPrefix("img_") {
+            guard ext == "jpg" || ext == "jpeg" else { return nil }
+        } else if stem.hasPrefix("voice_") {
+            guard ext == "m4a" else { return nil }
+        } else {
+            return nil
+        }
+        let token = stem.split(separator: "_").last.map(String.init)
+        let hasUUID = token.flatMap(UUID.init(uuidString:)) != nil
+        let burst = stem.hasPrefix("voice_") ? String(stem.dropFirst("voice_".count)) : ""
+        let hasBurst = burst.count == 16 && burst.allSatisfy(\.isHexDigit)
+        guard hasUUID || hasBurst else { return nil }
+
+        var input = domain
+        for field in [senderPeerID.id, recipientPeerID.id, leafName].map({ Data($0.utf8) }) {
+            var length = UInt32(field.count).bigEndian
+            withUnsafeBytes(of: &length) { input.append(contentsOf: $0) }
+            input.append(field)
+        }
+        return "media-" + String(input.sha256Hash().hexEncodedString().prefix(32))
+    }
+}
+
 public struct MeshFile: Equatable {
     public let id: String
     public let senderID: PeerID
@@ -56,8 +92,11 @@ extension MeshEngine {
                                      mimeType: mimeType, content: content)
         guard content.count <= FileTransferLimits.maxPayloadBytes, let tlv = file.encode() else { return nil }
         let payload = NoisePayload(type: .privateFile, data: tlv).encode()
-        _ = deliverPrivatePayload(payload, messageID: nil, to: peerID, now: now)
-        return MeshFile(id: UUID().uuidString, senderID: identity.peerID, senderNickname: identity.nickname,
+        // Même identifiant que celui que le destinataire renverra dans son accusé.
+        let id = PrivateMediaMessageIdentity.stableID(senderPeerID: identity.peerID, recipientPeerID: peerID,
+                                                      fileName: fileName) ?? UUID().uuidString
+        _ = deliverPrivatePayload(payload, messageID: id, to: peerID, now: now)
+        return MeshFile(id: id, senderID: identity.peerID, senderNickname: identity.nickname,
                         fileName: fileName, mimeType: mimeType, content: content, timestamp: now,
                         isOwn: true, privatePeer: peerID)
     }
@@ -102,8 +141,15 @@ extension MeshEngine {
 
     func handlePrivateFile(_ data: Data, from sender: PeerID, timestamp: UInt64) {
         guard let file = BitchatFilePacket.decode(data) else { return }
+        let stable = PrivateMediaMessageIdentity.stableID(senderPeerID: sender, recipientPeerID: identity.peerID,
+                                                          fileName: file.fileName)
+        if let stable = stable {
+            // Accusé « reçu », comme bitchat pour les médias privés.
+            let ack = NoisePayload(type: .delivered, data: Data(stable.utf8)).encode()
+            _ = deliverPrivatePayload(ack, messageID: nil, to: sender, now: Date())
+        }
         delegate?.meshEngine(self, didProduce: .file(MeshFile(
-            id: UUID().uuidString, senderID: sender, senderNickname: nickname(for: sender),
+            id: stable ?? UUID().uuidString, senderID: sender, senderNickname: nickname(for: sender),
             fileName: Self.safeFileName(file.fileName), mimeType: file.mimeType ?? "application/octet-stream",
             content: file.content, timestamp: Date(timeIntervalSince1970: TimeInterval(timestamp) / 1000),
             isOwn: false, privatePeer: sender)))

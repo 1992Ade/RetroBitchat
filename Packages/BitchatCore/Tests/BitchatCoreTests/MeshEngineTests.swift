@@ -436,6 +436,25 @@ struct MeshEngineTests {
         #expect(got.count == 1 && got.first?.privatePeer == a.engine.identity.peerID && got.first?.isImage == true)
     }
 
+    @Test func privatePhotoIsAcknowledgedWithStableID() throws {
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        let name = "img_\(UUID().uuidString).jpg"
+        let sent = try #require(a.engine.sendPrivateFile(CCRandom.bytes(3000), fileName: name, mimeType: "image/jpeg",
+                                                          to: b.engine.identity.peerID))
+        #expect(sent.id.hasPrefix("media-") && sent.id.count == 38)
+        net.run()
+        let got = b.events.compactMap { e -> MeshFile? in if case .file(let f) = e { return f } else { return nil } }
+        #expect(got.first?.id == sent.id)
+        #expect(a.events.contains(.deliveryUpdate(messageID: sent.id, peerID: b.engine.identity.peerID, state: .delivered)))
+        // Nom non conforme : pas d'identifiant stable (comme bitchat).
+        #expect(PrivateMediaMessageIdentity.stableID(senderPeerID: a.engine.identity.peerID,
+                                                     recipientPeerID: b.engine.identity.peerID,
+                                                     fileName: "photo.jpg") == nil)
+    }
+
     @Test func ed25519MatchesRFC8032() throws {
         // RFC 8032 §7.1, test 1 (message vide)
         let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)

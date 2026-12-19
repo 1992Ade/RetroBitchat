@@ -144,7 +144,8 @@ extension PrivateChatViewController: UITableViewDataSource, UITableViewDelegate 
         case .file(let f):
             cell.configure(sender: f.isOwn ? MeshService.shared.nickname : f.senderNickname,
                            text: MediaStore.describe(f), time: timeFormatter.string(from: f.timestamp),
-                           isOwn: f.isOwn, suffix: nil)
+                           isOwn: f.isOwn,
+                           suffix: f.isOwn ? Self.label(for: MeshService.shared.fileDelivery[f.id] ?? .sent) : nil)
         case .publicText: break
         }
         return cell
