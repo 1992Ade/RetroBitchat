@@ -167,7 +167,10 @@ final class VoiceRecorderController: UIViewController {
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: 16_000,
             AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 24_000,
+            // Comme l'officiel (16 kbit/s) : un tiers de trames en moins. Tout
+            // fichier doit avoir traversé en 2 min, sinon l'officiel le refuse
+            // (écart d'horodatage maximal 120 s, vérifié sur chaque fragment).
+            AVEncoderBitRateKey: 16_000,
         ]
         guard let rec = try? AVAudioRecorder(url: url, settings: settings), rec.record(forDuration: MediaLimits.voiceMaxSeconds) else {
             mediaLog("✗ l'enregistreur n'a pas démarré")
@@ -225,11 +228,15 @@ final class AttachmentFlow: NSObject, UIImagePickerControllerDelegate, UINavigat
         let sheet = UIAlertController(title: nil, message: "Les fichiers passent lentement sur le Bluetooth.",
                                       preferredStyle: .actionSheet)
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            sheet.addAction(UIAlertAction(title: "Prendre une photo", style: .default) { _ in self.afterSheet { self.pick(.camera) } })
+            sheet.addAction(UIAlertAction(title: "Prendre une photo", style: .default) { _ in
+                mediaLog("choix : appareil photo"); self.afterSheet { self.pick(.camera) } })
         }
-        sheet.addAction(UIAlertAction(title: "Choisir une photo", style: .default) { _ in self.afterSheet { self.pick(.photoLibrary) } })
-        sheet.addAction(UIAlertAction(title: "Message vocal", style: .default) { _ in self.afterSheet { self.recordVoice() } })
-        sheet.addAction(UIAlertAction(title: "Annuler", style: .cancel))
+        sheet.addAction(UIAlertAction(title: "Choisir une photo", style: .default) { _ in
+            mediaLog("choix : galerie"); self.afterSheet { self.pick(.photoLibrary) } })
+        sheet.addAction(UIAlertAction(title: "Message vocal", style: .default) { _ in
+            mediaLog("choix : vocal"); self.afterSheet { self.recordVoice() } })
+        sheet.addAction(UIAlertAction(title: "Annuler", style: .cancel) { _ in
+            mediaLog("menu joindre annulé"); self.retainSelf = nil })
         sheet.popoverPresentationController?.sourceView = sourceView
         sheet.popoverPresentationController?.sourceRect = sourceView.bounds
         retainSelf = self
@@ -257,16 +264,32 @@ final class AttachmentFlow: NSObject, UIImagePickerControllerDelegate, UINavigat
         let picker = UIImagePickerController()
         picker.sourceType = source
         picker.delegate = self
-        mediaLog(source == .camera ? "appareil photo ouvert" : "galerie ouverte")
-        presenter?.present(picker, animated: true)
+        show(picker, label: source == .camera ? "appareil photo" : "galerie")
     }
 
     private func recordVoice() {
         let recorder = VoiceRecorderController()
         recorder.onFinish = { [send] data in send(data, "voice_\(UUID().uuidString).m4a", "audio/mp4") }
-        mediaLog("enregistreur ouvert")
-        presenter?.present(UINavigationController(rootViewController: recorder), animated: true)
+        show(UINavigationController(rootViewController: recorder), label: "enregistreur")
         retainSelf = nil
+    }
+
+    /// Présente l'écran et le note au journal. Si le menu est encore en train
+    /// de se fermer, iOS refuserait sans rien dire : on réessaie un peu plus tard.
+    private func show(_ controller: UIViewController, label: String, attempt: Int = 0) {
+        guard let presenter = presenter else {
+            mediaLog("✗ \(label) : aucun écran pour l'afficher"); retainSelf = nil; return
+        }
+        if presenter.isBeingPresented || presenter.isBeingDismissed
+            || presenter.presentedViewController?.isBeingDismissed == true {
+            guard attempt < 10 else { mediaLog("✗ \(label) : écran occupé, abandon"); retainSelf = nil; return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.show(controller, label: label, attempt: attempt + 1) }
+            return
+        }
+        mediaLog("\(label) : ouverture")
+        presenter.present(controller, animated: true) {
+            mediaLog(controller.presentingViewController == nil ? "✗ \(label) refusé par iOS" : "\(label) affiché")
+        }
     }
 
     func imagePickerController(_ picker: UIImagePickerController,

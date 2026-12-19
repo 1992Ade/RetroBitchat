@@ -35,6 +35,15 @@ public enum MeshFraming {
     public static func frames(for packet: BitchatPacket, linkLimit: Int) -> [Data] {
         guard let whole = packet.toBinaryData(padding: padsFrame(packet.type)) else { return [] }
         if whole.count <= linkLimit { return [whole] }
+        // Poignée de main : sa taille est fixée par Noise (32, 96, 64 o), le
+        // bourrage ne cache rien. Sur un lien étroit (iPhone 5s : 182 o), il la
+        // ferait fragmenter ; or l'officiel ne rattache une session au lien que
+        // si le message qui l'établit est arrivé d'un seul bloc. Sinon il la
+        // renégocie à chaque reconnexion (et jette ce qui était en vol).
+        if packet.type == MessageType.noiseHandshake.rawValue,
+           let bare = packet.toBinaryData(padding: false), bare.count <= linkLimit {
+            return [bare]
+        }
         let chunk = max(minimumChunkSize, linkLimit - fragmentFrameOverhead)
         return fragmentPackets(for: packet, encoded: whole, chunkSize: chunk)
             .compactMap { $0.toBinaryData(padding: false) }

@@ -2,7 +2,7 @@
 
 Offline Bluetooth mesh for crisis communication: public chat, encrypted private messages (Noise), photos and voice notes, catch-up of missed messages, hand-carried courier, background Bluetooth, energy modes and relay-only mode.
 
-Recent changes: unread count per conversation and on the app icon, swipe to delete a conversation, fixed Bluetooth after iOS relaunched the app (messages were stuck on "connecting").
+Recent changes: unread count per conversation and on the app icon, swipe to delete a conversation, fixed Bluetooth after iOS relaunched the app (messages were stuck on "connecting"). Encryption with the official app: handshake retries spaced out (the official refuses more than 10 per minute), handshake messages sent in one Bluetooth frame on narrow links, handshake restarted when the other side writes with a session we lost, and unacknowledged private messages, photos and voice notes re-sent after a session renewal. Voice notes at 16 kbit/s like the official app.
 
 Known issue: photos and voice notes sent to the official app do not arrive yet (receiving works).
 

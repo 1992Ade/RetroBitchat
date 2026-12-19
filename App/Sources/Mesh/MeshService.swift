@@ -106,6 +106,7 @@ final class MeshService: NSObject {
         engine = MeshEngine(identity: identity)
         engine.delegate = self
         transport.delegate = self
+        transport.ownSenderID = identity.peerIDData
         transport.start()
 
         let syncTimer = DispatchSource.makeTimerSource(queue: transport.queue)
@@ -280,6 +281,8 @@ final class MeshService: NSObject {
     private func appendFile(_ file: MeshFile) {
         _ = MediaStore.save(file)
         if let peer = file.privatePeer {
+            // Un fichier renvoyé après renégociation de session garde son identifiant stable.
+            guard !(privateFiles[peer.id] ?? []).contains(where: { $0.id == file.id && $0.isOwn == file.isOwn }) else { return }
             privateFiles[peer.id, default: []].append(file)
             if !file.isOwn { incrementUnread(peer.id) }
             NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)

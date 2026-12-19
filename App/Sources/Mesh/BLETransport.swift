@@ -67,6 +67,7 @@ final class BLETransport: NSObject {
         let peripheral: CBPeripheral
         var characteristic: CBCharacteristic?
         var pending: [Data] = []
+        var overflowLogged = false
     }
     private var outgoing: [UUID: OutgoingLink] = [:]
     private var connecting: Set<UUID> = []
@@ -115,6 +116,7 @@ final class BLETransport: NSObject {
             if frames.count > 20 {
                 MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien sortant (max \(limit) o)")
             }
+            warnIfAnnounceFragmented(packet, frames: frames.count, limit: limit)
             schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
                 self?.write(frame, to: id, characteristic: characteristic)
             }
@@ -138,6 +140,7 @@ final class BLETransport: NSObject {
         if frames.count > 20 {
             MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien entrant (max \(central.maximumUpdateValueLength) o)")
         }
+        warnIfAnnounceFragmented(packet, frames: frames.count, limit: central.maximumUpdateValueLength)
         if frames.count > 20 { burstSent = 0; burstDropped = 0; burstPeakBacklog = 0 }
         schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
             guard let self = self, let characteristic = self.localCharacteristic,
@@ -162,6 +165,21 @@ final class BLETransport: NSObject {
         }
     }
 
+    private var announceFragmentWarned = false
+
+    /// L'officiel ne rattache un lien à un pair que sur une annonce arrivée
+    /// d'un seul bloc. Fragmentée (pseudo trop long pour un lien de 182 o),
+    /// le lien reste anonyme pour lui : à signaler.
+    private func warnIfAnnounceFragmented(_ packet: BitchatPacket, frames: Int, limit: Int) {
+        guard packet.type == MessageType.announce.rawValue, frames > 1, !announceFragmentWarned,
+              packet.senderID == ownSenderID else { return }
+        announceFragmentWarned = true
+        MeshDiagnostics.shared.log("⚠ notre annonce dépasse \(limit) o et part en \(frames) morceaux : raccourcir le pseudo")
+    }
+
+    /// Notre identifiant (fixé par MeshService) pour ne signaler que nos annonces.
+    var ownSenderID: Data?
+
     /// Envoie `packet` sur un seul lien. À appeler sur `queue`.
     func send(_ packet: BitchatPacket, to link: MeshLinkID) {
         for (id, out) in outgoing where Self.outgoingLinkID(id) == link {
@@ -183,19 +201,29 @@ final class BLETransport: NSObject {
         guard var link = outgoing[id] else { return }
         if link.pending.isEmpty && link.peripheral.canSendWriteWithoutResponse {
             link.peripheral.writeValue(frame, for: characteristic, type: .withoutResponse)
-        } else if link.pending.count < 512 {
+        } else if link.pending.count < Self.maxPendingWrites {
             link.pending.append(frame)
             outgoing[id] = link
         } else {
-            MeshDiagnostics.shared.log("✗ file d'envoi pleine : trame abandonnée")
+            // Une seule ligne par rafale : une trame perdue suffit à perdre tout le fichier.
+            if !link.overflowLogged {
+                MeshDiagnostics.shared.log("✗ file d'envoi pleine (\(Self.maxPendingWrites) trames) : trames abandonnées, le fichier n'arrivera pas")
+                link.overflowLogged = true
+                outgoing[id] = link
+            }
         }
     }
+
+    /// Assez pour le plus gros fichier (1 Mio en tranches de ~140 o) : avant,
+    /// 512 trames, soit ~70 Ko, et un vocal plus long perdait sa fin.
+    static let maxPendingWrites = 8192
 
     private func flushPending(for peripheral: CBPeripheral) {
         guard var link = outgoing[peripheral.identifier], let characteristic = link.characteristic else { return }
         while !link.pending.isEmpty && peripheral.canSendWriteWithoutResponse {
             peripheral.writeValue(link.pending.removeFirst(), for: characteristic, type: .withoutResponse)
         }
+        if link.pending.isEmpty { link.overflowLogged = false }
         outgoing[peripheral.identifier] = link
     }
 

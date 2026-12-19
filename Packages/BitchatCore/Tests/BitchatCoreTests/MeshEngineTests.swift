@@ -455,6 +455,106 @@ struct MeshEngineTests {
                                                      fileName: "photo.jpg") == nil)
     }
 
+    @Test func handshakeMessagesFitInOneFrameOnNarrowLink() throws {
+        // Bourrés, ils feraient 256 o : deux fragments sur un lien de 182 o,
+        // et l'officiel ne rattacherait pas la session au lien.
+        let a = MeshIdentity(nickname: "a"), b = MeshIdentity(nickname: "b")
+        let (initiator, m1) = try NoisePeerSession.initiate(localStatic: a.noiseKey, now: Date())
+        let (_, m2) = try NoisePeerSession.respond(to: m1, localStatic: b.noiseKey, now: Date())
+        let m3 = try #require(try initiator.continueHandshake(with: m2))
+        for message in [m1, m2, m3] {
+            let packet = BitchatPacket(type: MessageType.noiseHandshake.rawValue, senderID: a.peerIDData,
+                                       recipientID: b.peerIDData, timestamp: 1, payload: message,
+                                       signature: nil, ttl: 7)
+            let frames = MeshFraming.frames(for: packet, linkLimit: 182)
+            #expect(frames.count == 1)
+            #expect(BinaryProtocol.decode(try #require(frames.first))?.payload == message)
+            // Lien large : toujours bourré, comme l'officiel.
+            #expect(MeshFraming.frames(for: packet, linkLimit: 512).first?.count == 256)
+        }
+    }
+
+    @Test func handshakeRetriesBackOff() throws {
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        net.links.removeAll()                       // B n'entend plus rien
+        let bID = b.engine.identity.peerID, key = bID.id
+        let t0 = Date()
+        _ = a.engine.sendPrivateMessage("allô", to: bID, now: t0)
+        #expect(a.engine.handshakeAttempts[key]?.count == 1)
+        // L'officiel s'annonce toutes les 4 s : pas de relance à chaque annonce.
+        a.engine.resumeHandshakeIfWaiting(for: bID, now: t0.addingTimeInterval(4))
+        #expect(a.engine.handshakeAttempts[key]?.count == 1)
+        a.engine.resumeHandshakeIfWaiting(for: bID, now: t0.addingTimeInterval(8))
+        #expect(a.engine.handshakeAttempts[key]?.count == 2)
+        a.engine.resumeHandshakeIfWaiting(for: bID, now: t0.addingTimeInterval(20))   // 12 s < 16 s
+        #expect(a.engine.handshakeAttempts[key]?.count == 2)
+        a.engine.resumeHandshakeIfWaiting(for: bID, now: t0.addingTimeInterval(24))
+        #expect(a.engine.handshakeAttempts[key]?.count == 3)
+        // Au plus 4 essais par minute, même avec une annonce chaque seconde.
+        for s in 25...68 { a.engine.resumeHandshakeIfWaiting(for: bID, now: t0.addingTimeInterval(TimeInterval(s))) }
+        #expect((a.engine.handshakeAttempts[key]?.count ?? 0) <= 4)
+        // B revient : la poignée de main aboutit et le compteur repart de zéro.
+        net.connect("A", "B")
+        a.engine.resumeHandshakeIfWaiting(for: bID, now: t0.addingTimeInterval(200))
+        net.run()
+        #expect(a.engine.hasEstablishedSession(with: bID))
+        #expect(a.engine.handshakeAttempts[key] == nil)
+        #expect(b.events.contains { if case .privateMessage(let m) = $0 { return m.text == "allô" } else { return false } })
+    }
+
+    @Test func unacknowledgedPrivateFileIsResentAfterSessionRenewal() throws {
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        let aID = a.engine.identity.peerID, bID = b.engine.identity.peerID
+        _ = a.engine.sendPrivateMessage("salut", to: bID); net.run()
+        #expect(a.engine.hasEstablishedSession(with: bID))
+
+        // La photo part pendant que le lien tombe : perdue.
+        net.links.removeAll()
+        let name = "img_\(UUID().uuidString).jpg"
+        let photo = CCRandom.bytes(4_000)
+        let sent = try #require(a.engine.sendPrivateFile(photo, fileName: name, mimeType: "image/jpeg", to: bID))
+        net.run()
+        #expect(a.engine.unackedPrivate[bID.id]?.map(\.id) == [sent.id])
+
+        // Comme l'officiel à la reconnexion : B jette sa session et en renégocie une.
+        b.engine.sessions.removeAll()
+        net.connect("A", "B")
+        _ = b.engine.sendPrivateMessage("tu m'entends ?", to: aID); net.run()
+
+        let got = b.events.compactMap { e -> MeshFile? in if case .file(let f) = e { return f } else { return nil } }
+        #expect(got.map(\.id) == [sent.id])
+        #expect(got.first?.content == photo)
+        #expect(a.events.contains(.deliveryUpdate(messageID: sent.id, peerID: bID, state: .delivered)))
+        #expect(a.engine.unackedPrivate[bID.id] == nil)   // accusé : plus rien à renvoyer
+    }
+
+    @Test func encryptedPacketWithoutSessionTriggersHandshake() throws {
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        let aID = a.engine.identity.peerID, bID = b.engine.identity.peerID
+        _ = a.engine.sendPrivateMessage("salut", to: bID); net.run()
+        #expect(b.engine.hasEstablishedSession(with: aID))
+
+        // iOS a relancé A : sessions perdues. B écrit avec l'ancienne.
+        a.engine.sessions.removeAll()
+        let msg = try #require(b.engine.sendPrivateMessage("toujours là ?", to: aID))
+        #expect(msg.state == .sent)
+        net.run()
+        // A a relancé le chiffrement ; B a renvoyé son message dans la nouvelle session.
+        #expect(a.engine.hasEstablishedSession(with: bID))
+        let texts = a.events.compactMap { e -> String? in if case .privateMessage(let m) = e { return m.text } else { return nil } }
+        #expect(texts.contains("toujours là ?"))
+        #expect(b.events.contains(.deliveryUpdate(messageID: msg.id, peerID: aID, state: .delivered)))
+    }
+
     @Test func ed25519MatchesRFC8032() throws {
         // RFC 8032 §7.1, test 1 (message vide)
         let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)

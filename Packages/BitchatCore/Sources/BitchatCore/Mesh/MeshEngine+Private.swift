@@ -11,9 +11,35 @@
 
 import Foundation
 
+/// Charge privée envoyée, gardée jusqu'à son accusé pour pouvoir la renvoyer
+/// dans une nouvelle session.
+struct UnackedPrivate {
+    let id: String
+    let payload: Data
+    let firstSent: Date
+    /// Session qui l'a chiffrée la dernière fois.
+    var session: ObjectIdentifier
+    var sends: Int
+}
+
 extension MeshEngine {
 
-    static let handshakeRetryDelay: TimeInterval = 4
+    /// Délais minimaux entre deux poignées de main lancées vers un même pair.
+    /// L'officiel compte chaque message de poignée de main reçu (le 1 et le 3)
+    /// et en refuse plus de 10 par minute et par pair ; il abandonne lui-même
+    /// une tentative au bout de 10 s. 8 s puis doublement : au plus ~4 essais
+    /// la première minute, ~1 par minute ensuite.
+    static let handshakeRetryDelays: [TimeInterval] = [8, 16, 32, 60]
+    /// Après ce silence, le compteur d'essais repart de zéro.
+    static let handshakeAttemptMemory: TimeInterval = 300
+
+    /// Renvoi des charges privées non accusées : nombre d'envois et âge maximum.
+    static let maxPrivateSends = 3
+    static let unackedLifetime: TimeInterval = 600
+    static let maxUnackedPerPeer = 20
+    static let maxUnackedBytesPerPeer = 3_000_000
+    /// Chiffrés arrivés avant la fin de la poignée de main, gardés par pair (comme l'officiel).
+    static let maxEarlyCiphertext = 4
 
 
     /// Longueur maximale d'un message privé sur le mesh (TLV 1 octet, comme bitchat).
@@ -50,13 +76,73 @@ extension MeshEngine {
             sessions[key] = nil
         }
         if let session = sessions[key], session.isEstablished {
-            return sendEncrypted(payload, with: session, to: peerID, now: now) ? .sent : .failed
+            guard sendEncrypted(payload, with: session, to: peerID, now: now) else { return .failed }
+            if let id = messageID, !id.isEmpty { trackUnacked(id: id, payload: payload, session: session, peer: key, now: now) }
+            return .sent
         }
         var queue = pendingPrivate[key] ?? []
         if queue.count < 50 { queue.append((messageID ?? "", payload)) }
         pendingPrivate[key] = queue
-        if sessions[key] == nil { startHandshake(with: peerID, now: now) }
+        // Sinon une poignée de main est en cours, ou le recul impose d'attendre :
+        // la prochaine annonce du pair la relancera (resumeHandshakeIfWaiting).
+        if sessions[key] == nil, mayStartHandshake(with: key, now: now) { startHandshake(with: peerID, now: now) }
         return .sending
+    }
+
+    // MARK: - Renvoi après changement de session
+
+    func trackUnacked(id: String, payload: Data, session: NoisePeerSession, peer key: String, now: Date) {
+        var list = (unackedPrivate[key] ?? []).filter {
+            $0.id != id && now.timeIntervalSince($0.firstSent) < Self.unackedLifetime
+        }
+        list.append(UnackedPrivate(id: id, payload: payload, firstSent: now,
+                                   session: ObjectIdentifier(session), sends: 1))
+        while list.count > Self.maxUnackedPerPeer
+                || (list.count > 1 && list.reduce(0, { $0 + $1.payload.count }) > Self.maxUnackedBytesPerPeer) {
+            list.removeFirst()
+        }
+        unackedPrivate[key] = list
+    }
+
+    private func acknowledge(_ id: String, from key: String) {
+        guard var list = unackedPrivate[key] else { return }
+        list.removeAll { $0.id == id }
+        unackedPrivate[key] = list.isEmpty ? nil : list
+    }
+
+    /// Nouvelle session : ce qui a été chiffré avec l'ancienne et n'a pas été
+    /// accusé est peut-être perdu (l'officiel jette sa session dès qu'il en
+    /// renégocie une). On le renvoie ; l'officiel ignore les doublons
+    /// (même identifiant de message, même identifiant stable de média).
+    private func resendUnacked(with session: NoisePeerSession, to peerID: PeerID, now: Date) {
+        let key = peerID.id
+        guard var list = unackedPrivate[key], !list.isEmpty else { return }
+        let current = ObjectIdentifier(session)
+        list.removeAll { now.timeIntervalSince($0.firstSent) >= Self.unackedLifetime || $0.sends >= Self.maxPrivateSends }
+        for i in list.indices where list[i].session != current {
+            guard sendEncrypted(list[i].payload, with: session, to: peerID, now: now) else { continue }
+            list[i].session = current
+            list[i].sends += 1
+            let kind = list[i].payload.first == NoisePayloadType.privateFile.rawValue ? "fichier" : "message"
+            MeshDiagnostics.shared.log("↻ renvoi \(kind) non accusé vers \(key.prefix(8)) (envoi \(list[i].sends)/\(Self.maxPrivateSends))")
+        }
+        unackedPrivate[key] = list.isEmpty ? nil : list
+    }
+
+    // MARK: - Recul des poignées de main
+
+    func mayStartHandshake(with key: String, now: Date) -> Bool {
+        guard let attempt = handshakeAttempts[key] else { return true }
+        let elapsed = now.timeIntervalSince(attempt.last)
+        if elapsed >= Self.handshakeAttemptMemory { return true }
+        let delay = Self.handshakeRetryDelays[min(max(attempt.count - 1, 0), Self.handshakeRetryDelays.count - 1)]
+        return elapsed >= delay
+    }
+
+    private func recordHandshakeAttempt(_ key: String, now: Date) {
+        let previous = handshakeAttempts[key]
+        let fresh = previous.map { now.timeIntervalSince($0.last) >= Self.handshakeAttemptMemory } ?? true
+        handshakeAttempts[key] = (now, fresh ? 1 : (previous?.count ?? 0) + 1)
     }
 
     private func sendEncrypted(_ payload: Data, with session: NoisePeerSession, to peerID: PeerID, now: Date) -> Bool {
@@ -88,21 +174,24 @@ extension MeshEngine {
     private func startHandshake(with peerID: PeerID, now: Date) {
         guard let (session, message1) = try? NoisePeerSession.initiate(localStatic: identity.noiseKey, now: now) else { return }
         sessions[peerID.id] = session
-        MeshDiagnostics.shared.log("→ handshake vers \(peerID.id.prefix(8))")
+        recordHandshakeAttempt(peerID.id, now: now)
+        MeshDiagnostics.shared.log("→ handshake vers \(peerID.id.prefix(8)) (essai \(handshakeAttempts[peerID.id]?.count ?? 1))")
         sendDirected(type: .noiseHandshake, payload: message1, to: peerID, now: now)
     }
 
     /// Le pair est à portée (il vient de s'annoncer) et des messages l'attendent :
-    /// si aucune session n'avance depuis quelques secondes, on relance la poignée
-    /// de main, sans attendre l'expiration de 20 s (le premier message a pu se
-    /// perdre sur un lien qui s'est refermé).
+    /// si la poignée de main n'a pas abouti, on la relance sans attendre
+    /// l'expiration de 20 s (le premier message a pu se perdre sur un lien qui
+    /// s'est refermé). L'officiel s'annonce toutes les 4 s : le recul
+    /// (`handshakeRetryDelays`) évite de dépasser sa limite de 10 par minute.
     func resumeHandshakeIfWaiting(for peerID: PeerID, now: Date) {
         let key = peerID.id
         guard let queued = pendingPrivate[key], !queued.isEmpty else { return }
         if let session = sessions[key] {
             if session.isEstablished { return }
-            guard now.timeIntervalSince(session.startedAt) > Self.handshakeRetryDelay else { return }
+            guard now.timeIntervalSince(session.startedAt) >= Self.handshakeRetryDelays[0] else { return }
         }
+        guard mayStartHandshake(with: key, now: now) else { return }
         MeshDiagnostics.shared.log("↻ poignée de main relancée vers \(key.prefix(8)) (\(queued.count) en attente)")
         startHandshake(with: peerID, now: now)
     }
@@ -114,7 +203,8 @@ extension MeshEngine {
             guard let queued = pendingPrivate[key], !queued.isEmpty else { continue }
             let peerID = PeerID(str: key)
             if knownPeers.contains(where: { $0.peerID == peerID }) {
-                startHandshake(with: peerID, now: now)
+                // Sinon la prochaine annonce du pair la relancera.
+                if mayStartHandshake(with: key, now: now) { startHandshake(with: peerID, now: now) }
             } else {
                 // Hors de portée : on confie les messages au courrier.
                 pendingPrivate[key] = nil
@@ -143,6 +233,7 @@ extension MeshEngine {
                 if let existing = sessions[key], existing.isInitiatorHandshake,
                    !existing.isStale(now: now), identity.peerID.id < key {
                     // Les deux ont lancé en même temps : le plus petit identifiant garde l'initiative.
+                    MeshDiagnostics.shared.log("  ⇄ poignées de main croisées avec \(key.prefix(8)) : on garde la nôtre")
                     return
                 }
                 let (session, message2) = try NoisePeerSession.respond(
@@ -152,14 +243,20 @@ extension MeshEngine {
                 return
             }
 
-            guard let session = sessions[key], !session.isEstablished else { return }
+            guard let session = sessions[key], !session.isEstablished else {
+                MeshDiagnostics.shared.log("  ✗ suite de poignée de main de \(key.prefix(8)) ignorée : aucune tentative en cours")
+                return
+            }
             let reply = try session.continueHandshake(with: message)
             if let reply = reply {
                 sendDirected(type: .noiseHandshake, payload: reply, to: sender, now: now)
             }
             if session.isEstablished { sessionDidEstablish(session, with: sender, now: now) }
         } catch {
+            // Typiquement : réponse à une tentative plus ancienne que la nôtre.
+            MeshDiagnostics.shared.log("  ✗ poignée de main avec \(key.prefix(8)) rejetée (\(message.count) o) : session abandonnée")
             sessions[key] = nil
+            earlyCiphertext[key] = nil
         }
     }
 
@@ -169,11 +266,20 @@ extension MeshEngine {
             sessions[peerID.id] = nil
             return
         }
+        handshakeAttempts[peerID.id] = nil
+        MeshDiagnostics.shared.log("✓ session chiffrée établie avec \(peerID.id.prefix(8))")
         delegate?.meshEngine(self, didProduce: .sessionEstablished(peerID))
         sendAuthenticatedPeerState(with: session, to: peerID, now: now)
+        for early in earlyCiphertext.removeValue(forKey: peerID.id) ?? [] {
+            handleEncrypted(early, now: now)   // ceux d'une ancienne session échouent sans conséquence
+        }
+        resendUnacked(with: session, to: peerID, now: now)
         let queued = pendingPrivate.removeValue(forKey: peerID.id) ?? []
         for item in queued {
             let ok = sendEncrypted(item.payload, with: session, to: peerID, now: now)
+            if ok, !item.id.isEmpty {
+                trackUnacked(id: item.id, payload: item.payload, session: session, peer: peerID.id, now: now)
+            }
             if !item.id.isEmpty {
                 delegate?.meshEngine(self, didProduce: .deliveryUpdate(
                     messageID: item.id, peerID: peerID, state: ok ? .sent : .failed))
@@ -183,9 +289,15 @@ extension MeshEngine {
 
     func handleEncrypted(_ packet: BitchatPacket, now: Date) {
         let sender = PeerID(hexData: packet.senderID)
-        guard let session = sessions[sender.id], session.isEstablished else { return }
+        guard let session = sessions[sender.id], session.isEstablished else {
+            handleEncryptedWithoutSession(packet, from: sender, now: now)
+            return
+        }
         guard let plaintext = try? session.decrypt(packet.payload),
-              let payload = NoisePayload.decode(plaintext) else { return }
+              let payload = NoisePayload.decode(plaintext) else {
+            logUndecryptable("✗ message chiffré de \(sender.id.prefix(8)) illisible avec la session actuelle", key: sender.id, now: now)
+            return
+        }
 
         switch payload.type {
         case .privateMessage?:
@@ -200,10 +312,12 @@ extension MeshEngine {
             _ = sendEncrypted(ack, with: session, to: sender, now: now)
         case .delivered?:
             if let id = String(data: payload.data, encoding: .utf8) {
+                acknowledge(id, from: sender.id)
                 delegate?.meshEngine(self, didProduce: .deliveryUpdate(messageID: id, peerID: sender, state: .delivered))
             }
         case .readReceipt?:
             if let id = String(data: payload.data, encoding: .utf8) {
+                acknowledge(id, from: sender.id)
                 delegate?.meshEngine(self, didProduce: .deliveryUpdate(messageID: id, peerID: sender, state: .read))
             }
         case .privateFile?:
@@ -213,6 +327,36 @@ extension MeshEngine {
         default:
             break
         }
+    }
+
+    /// Le pair chiffre pour une session qu'on n'a pas (ex. iOS a relancé
+    /// RetroBitchat : les sessions sont en mémoire). Comme l'officiel dans le
+    /// même cas, on relance la poignée de main, sinon il continuerait d'écrire
+    /// dans le vide. Si une poignée de main est déjà en cours, elle suffit.
+    private func handleEncryptedWithoutSession(_ packet: BitchatPacket, from sender: PeerID, now: Date) {
+        let key = sender.id
+        if let pending = sessions[key] {
+            // Poignée de main en cours : le message 3 peut arriver après les
+            // premiers chiffrés (deux liens, fragments). Comme l'officiel, on en
+            // garde quelques-uns pour les relire une fois la session établie.
+            if !pending.isEstablished, (earlyCiphertext[key]?.count ?? 0) < Self.maxEarlyCiphertext {
+                earlyCiphertext[key, default: []].append(packet)
+            }
+            return
+        }
+        guard noiseKeyDirectory[key] != nil else {
+            logUndecryptable("✗ chiffré de \(key.prefix(8)) ignoré : pair inconnu (pas encore d'annonce)", key: key, now: now)
+            return
+        }
+        guard mayStartHandshake(with: key, now: now) else { return }
+        MeshDiagnostics.shared.log("⚠ chiffré reçu de \(key.prefix(8)) sans session : poignée de main lancée")
+        startHandshake(with: sender, now: now)
+    }
+
+    private func logUndecryptable(_ text: String, key: String, now: Date) {
+        if let last = lastUndecryptableLog[key], now.timeIntervalSince(last) < 10 { return }
+        lastUndecryptableLog[key] = now
+        MeshDiagnostics.shared.log(text)
     }
 
     // MARK: - État authentifié (preuve de capacité des médias privés)

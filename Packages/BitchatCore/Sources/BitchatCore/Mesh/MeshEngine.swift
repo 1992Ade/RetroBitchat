@@ -103,6 +103,16 @@ public final class MeshEngine {
     // Messages privés
     var sessions: [String: NoisePeerSession] = [:]
     var pendingPrivate: [String: [(id: String, payload: Data)]] = [:]
+    /// Dernière poignée de main lancée par nous, par pair (recul progressif :
+    /// l'officiel n'accepte que 10 messages de poignée de main par minute et par pair).
+    var handshakeAttempts: [String: (last: Date, count: Int)] = [:]
+    /// Messages et fichiers privés envoyés mais pas encore accusés, renvoyés
+    /// si la session change (l'officiel renégocie quand le lien BLE se rouvre).
+    var unackedPrivate: [String: [UnackedPrivate]] = [:]
+    /// Dernier signalement « chiffré illisible » par pair (journal non inondé).
+    var lastUndecryptableLog: [String: Date] = [:]
+    /// Chiffrés reçus pendant la poignée de main, relus une fois la session établie.
+    var earlyCiphertext: [String: [BitchatPacket]] = [:]
 
     // Synchronisation
     var syncStore = SyncStore()
