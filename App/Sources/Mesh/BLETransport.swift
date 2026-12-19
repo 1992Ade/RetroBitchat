@@ -74,6 +74,8 @@ final class BLETransport: NSObject {
     // Liens où l'on est périphérique : centraux abonnés.
     private var subscribed: [UUID: CBCentral] = [:]
     private var notifyBacklog: [(data: Data, central: CBCentral)] = []
+    /// Diagnostic : trames notifiées depuis le début d'un envoi en rafale.
+    private var burstSent = 0, burstDropped = 0, burstPeakBacklog = 0
 
     private(set) var radioState: RadioState = .unknown
 
@@ -136,12 +138,26 @@ final class BLETransport: NSObject {
         if frames.count > 20 {
             MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien entrant (max \(central.maximumUpdateValueLength) o)")
         }
+        if frames.count > 20 { burstSent = 0; burstDropped = 0; burstPeakBacklog = 0 }
         schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
             guard let self = self, let characteristic = self.localCharacteristic,
-                  self.subscribed[central.identifier] != nil else { return }
+                  self.subscribed[central.identifier] != nil else {
+                self?.burstDropped += 1
+                return
+            }
             if !self.notifyBacklog.isEmpty
                 || !self.peripheralManager.updateValue(frame, for: characteristic, onSubscribedCentrals: [central]) {
                 self.notifyBacklog.append((frame, central))
+                self.burstPeakBacklog = max(self.burstPeakBacklog, self.notifyBacklog.count)
+            } else {
+                self.burstSent += 1
+            }
+        }
+        if frames.count > 20 {
+            let total = frames.count
+            queue.asyncAfter(deadline: .now() + .milliseconds(total * MeshFraming.fragmentSpacingMs(for: packet) + 500)) { [weak self] in
+                guard let self = self, self.notifyBacklog.isEmpty else { return }
+                MeshDiagnostics.shared.log("  ⇢ rafale terminée : \(self.burstSent)/\(total) trames remises à iOS, \(self.burstDropped) perdues")
             }
         }
     }
@@ -185,14 +201,21 @@ final class BLETransport: NSObject {
 
     private func flushNotifyBacklog() {
         guard let characteristic = localCharacteristic else { return }
+        let hadBacklog = !notifyBacklog.isEmpty
         while let next = notifyBacklog.first {
             guard subscribed[next.central.identifier] != nil else {
                 notifyBacklog.removeFirst()
+                burstDropped += 1
                 continue
             }
             guard peripheralManager.updateValue(next.data, for: characteristic,
                                                 onSubscribedCentrals: [next.central]) else { return }
             notifyBacklog.removeFirst()
+            burstSent += 1
+        }
+        if hadBacklog && burstPeakBacklog > 0 {
+            MeshDiagnostics.shared.log("  ⇢ file vidée : \(burstSent) trames remises à iOS, \(burstDropped) perdues (attente max \(burstPeakBacklog))")
+            burstPeakBacklog = 0
         }
     }
 
