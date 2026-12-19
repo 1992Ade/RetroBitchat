@@ -79,9 +79,19 @@ extension MeshEngine {
             if packet.recipientID == identity.peerIDData { handleSignedDirectFile(packet, from: sender) }
             return false  // fichier dirigé : jamais gardé pour le rattrapage public
         }
-        guard let peer = knownPeers.first(where: { $0.peerID == sender }),
-              verify(packet, signingKey: peer.signingPublicKey),
-              let file = BitchatFilePacket.decode(packet.payload) else { return false }
+        guard let peer = knownPeers.first(where: { $0.peerID == sender }) else {
+            MeshDiagnostics.shared.log("  ✗ fichier public rejeté : expéditeur \(sender.id.prefix(8)) inconnu")
+            return false
+        }
+        guard verify(packet, signingKey: peer.signingPublicKey) else {
+            MeshDiagnostics.shared.log("  ✗ fichier public rejeté : signature invalide (v\(packet.version), \(packet.payload.count) o, \(Self.describeSignatureCheck(packet)))")
+            return false
+        }
+        guard let file = BitchatFilePacket.decode(packet.payload) else {
+            MeshDiagnostics.shared.log("  ✗ fichier public rejeté : contenu illisible (\(packet.payload.prefix(8).hexEncodedString()))")
+            return false
+        }
+        MeshDiagnostics.shared.log("  ✓ fichier public reçu : \(file.fileName ?? "?") \(file.mimeType ?? "?") \(file.content.count) o")
         delegate?.meshEngine(self, didProduce: .file(MeshFile(
             id: Self.messageID(for: packet), senderID: sender, senderNickname: peer.nickname,
             fileName: Self.safeFileName(file.fileName), mimeType: file.mimeType ?? "application/octet-stream",
@@ -94,12 +104,19 @@ extension MeshEngine {
     /// signé mais pas chiffré (l'officiel l'envoie ainsi, après accord de son
     /// utilisateur, quand il n'a pas pu confirmer le chiffrement des médias).
     private func handleSignedDirectFile(_ packet: BitchatPacket, from sender: PeerID) {
-        guard let peer = knownPeers.first(where: { $0.peerID == sender }),
-              verify(packet, signingKey: peer.signingPublicKey),
-              let file = BitchatFilePacket.decode(packet.payload) else {
-            MeshDiagnostics.shared.log("  ✗ fichier privé (non chiffré) rejeté : pair inconnu ou signature invalide")
+        guard let peer = knownPeers.first(where: { $0.peerID == sender }) else {
+            MeshDiagnostics.shared.log("  ✗ fichier privé (non chiffré) rejeté : pair inconnu")
             return
         }
+        guard verify(packet, signingKey: peer.signingPublicKey) else {
+            MeshDiagnostics.shared.log("  ✗ fichier privé (non chiffré) rejeté : signature invalide (v\(packet.version), \(Self.describeSignatureCheck(packet)))")
+            return
+        }
+        guard let file = BitchatFilePacket.decode(packet.payload) else {
+            MeshDiagnostics.shared.log("  ✗ fichier privé (non chiffré) rejeté : contenu illisible")
+            return
+        }
+        MeshDiagnostics.shared.log("  ✓ fichier privé (non chiffré) reçu : \(file.fileName ?? "?") \(file.mimeType ?? "?") \(file.content.count) o")
         delegate?.meshEngine(self, didProduce: .file(MeshFile(
             id: Self.messageID(for: packet), senderID: sender, senderNickname: peer.nickname,
             fileName: Self.safeFileName(file.fileName), mimeType: file.mimeType ?? "application/octet-stream",
@@ -108,7 +125,11 @@ extension MeshEngine {
     }
 
     func handlePrivateFile(_ data: Data, from sender: PeerID, timestamp: UInt64) {
-        guard let file = BitchatFilePacket.decode(data) else { return }
+        guard let file = BitchatFilePacket.decode(data) else {
+            MeshDiagnostics.shared.log("  ✗ fichier privé chiffré illisible (\(data.count) o)")
+            return
+        }
+        MeshDiagnostics.shared.log("  ✓ fichier privé chiffré reçu : \(file.fileName ?? "?") \(file.mimeType ?? "?") \(file.content.count) o")
         let stable = PrivateMediaMessageIdentity.stableID(senderPeerID: sender, recipientPeerID: identity.peerID,
                                                           fileName: file.fileName)
         if let stable = stable {
@@ -121,6 +142,14 @@ extension MeshEngine {
             fileName: Self.safeFileName(file.fileName), mimeType: file.mimeType ?? "application/octet-stream",
             content: file.content, timestamp: Date(timeIntervalSince1970: TimeInterval(timestamp) / 1000),
             isOwn: false, privatePeer: sender)))
+    }
+
+    /// Détail du contrôle de signature pour le journal : drapeaux et tailles des préimages.
+    static func describeSignatureCheck(_ packet: BitchatPacket) -> String {
+        let sizes = packet.signingPreimagesForVerification().map { String($0.count) }.joined(separator: "/")
+        var compressed = false
+        if case .compressed? = packet.wirePayload { compressed = true }
+        return "signée \(packet.signature != nil ? "oui" : "non"), route \(packet.route?.count ?? 0), compressé \(compressed ? "oui" : "non"), préimages \(sizes) o"
     }
 
     /// Nom de fichier sans chemin ni caractères dangereux.
