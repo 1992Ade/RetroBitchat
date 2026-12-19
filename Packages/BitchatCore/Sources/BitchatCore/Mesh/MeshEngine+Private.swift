@@ -116,6 +116,9 @@ extension MeshEngine {
         let message = packet.payload
         let isInitiation = message.count == 32  // message 1 de XX : clé éphémère seule
 
+        if isInitiation, let existing = sessions[key], existing.isEstablished {
+            MeshDiagnostics.shared.log("⚠ \(key.prefix(8)) relance le chiffrement alors que la session était établie (il a rejeté un de nos paquets ?)")
+        }
         do {
             if isInitiation {
                 if let existing = sessions[key], existing.isInitiatorHandshake,

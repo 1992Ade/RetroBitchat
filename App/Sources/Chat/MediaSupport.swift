@@ -39,6 +39,12 @@ enum MediaStore {
         return url
     }
 
+    static func delete(_ file: MeshFile) {
+        let ext = (file.fileName as NSString).pathExtension
+        let safeID = file.id.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(safeID + (ext.isEmpty ? "" : "." + ext)))
+    }
+
     static func compressPhoto(_ image: UIImage) -> Data? {
         let size = image.size
         let scale = min(1, MediaLimits.photoMaxDimension / max(size.width, size.height))

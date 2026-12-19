@@ -292,6 +292,15 @@ final class MeshService: NSObject {
         }
     }
 
+    /// Supprime une conversation privée (messages, photos, vocaux, non-lus).
+    func deleteConversation(_ peerID: PeerID) {
+        conversations.removeValue(forKey: peerID.id)
+        for file in privateFiles.removeValue(forKey: peerID.id) ?? [] { MediaStore.delete(file) }
+        unreadCounts.removeValue(forKey: peerID.id)
+        updateBadge()
+        NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
+    }
+
     // MARK: - Non-lus et badge
 
     private func incrementUnread(_ key: String) {

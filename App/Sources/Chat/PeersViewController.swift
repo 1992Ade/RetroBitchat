@@ -82,17 +82,7 @@ final class PeersViewController: UITableViewController {
         cell.textLabel?.text = row.nickname
         cell.textLabel?.font = row.unread > 0 ? .boldSystemFont(ofSize: 17) : .systemFont(ofSize: 17)
         if row.unread > 0 {
-            let badge = UILabel()
-            badge.text = " \(row.unread) "
-            badge.font = .boldSystemFont(ofSize: 13)
-            badge.textColor = .white
-            badge.backgroundColor = .systemRed
-            badge.textAlignment = .center
-            badge.layer.cornerRadius = 10
-            badge.layer.masksToBounds = true
-            badge.sizeToFit()
-            badge.frame.size = CGSize(width: max(20, badge.frame.width + 6), height: 20)
-            cell.accessoryView = badge
+            cell.accessoryView = Self.badge(row.unread)
         }
         cell.textLabel?.textColor = row.online ? .black : .gray
         cell.detailTextLabel?.text = row.detail
@@ -106,6 +96,41 @@ final class PeersViewController: UITableViewController {
         guard !rows.isEmpty else { return }
         navigationController?.pushViewController(PrivateChatViewController(peerID: rows[indexPath.row].peerID),
                                                  animated: true)
+    }
+
+    /// Pastille rouge : cercle de 22 pt (ovale si plusieurs chiffres), chiffre centré.
+    static func badge(_ count: Int) -> UIView {
+        let label = UILabel()
+        label.text = count > 99 ? "99+" : "\(count)"
+        label.font = .boldSystemFont(ofSize: 13)
+        label.textColor = .white
+        label.textAlignment = .center
+        label.baselineAdjustment = .alignCenters
+        let side: CGFloat = 22
+        let textWidth = ceil(label.intrinsicContentSize.width)
+        label.frame = CGRect(x: 0, y: 0, width: max(side, textWidth + 12), height: side)
+        label.backgroundColor = .red
+        label.layer.cornerRadius = side / 2
+        label.layer.masksToBounds = true
+        return label
+    }
+
+    // Glisser vers la gauche : supprimer la conversation.
+    override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        guard indexPath.row < rows.count else { return false }
+        let key = rows[indexPath.row].peerID.id
+        let mesh = MeshService.shared
+        return mesh.conversations[key]?.isEmpty == false || mesh.privateFiles[key]?.isEmpty == false
+    }
+
+    override func tableView(_ tableView: UITableView, titleForDeleteConfirmationButtonForRowAt indexPath: IndexPath) -> String? {
+        "Supprimer"
+    }
+
+    override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
+                            forRowAt indexPath: IndexPath) {
+        guard editingStyle == .delete, indexPath.row < rows.count else { return }
+        MeshService.shared.deleteConversation(rows[indexPath.row].peerID)
     }
 
     static func shortFingerprint(_ hex: String) -> String {

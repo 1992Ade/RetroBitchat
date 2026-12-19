@@ -1,9 +1,11 @@
-**RetroBitchat 1.2** : client compatible bitchat pour iPhone sous iOS 12.2 et plus (AppSync sur jailbreak, TrollStore jusqu'à iOS 17.0).
+**RetroBitchat 1.2**: a bitchat-compatible client for iPhones on iOS 12.2 and later (AppSync on jailbroken devices, TrollStore up to iOS 17.0).
 
-Mesh Bluetooth hors ligne pour la communication de crise : salon public, messages privés chiffrés (Noise), photos et vocaux, rattrapage des messages manqués, courrier porté à la main, Bluetooth en arrière-plan, modes d'énergie et relais seul.
+Offline Bluetooth mesh for crisis communication: public chat, encrypted private messages (Noise), photos and voice notes, catch-up of missed messages, hand-carried courier, background Bluetooth, energy modes and relay-only mode.
 
-Non implémenté : Tor, push, LoRa, groupes, talkie-walkie en direct. Détails dans le README.
+Recent changes: unread count per conversation and on the app icon, swipe to delete a conversation, fixed Bluetooth after iOS relaunched the app (messages were stuck on "connecting").
 
-Installation : télécharger le fichier `.ipa` ci-dessous, puis l'installer avec TrollStore ou AppSync.
+Known issue: photos and voice notes sent to the official app do not arrive yet (receiving works).
 
-Nouveautés récentes : nombre de messages non lus par conversation et pastille sur l'icône de l'app, journal détaillé de l'envoi des photos et vocaux.
+Not implemented: Tor, push, LoRa, groups, live walkie-talkie. Details in the README.
+
+Install: download the `.ipa` below, then install it with TrollStore or AppSync.

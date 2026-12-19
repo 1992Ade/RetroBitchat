@@ -2,82 +2,87 @@
 
 <img src="docs/icon.png" width="96" align="right">
 
-Client **compatible [bitchat](https://github.com/permissionlesstech/bitchat)** pour les anciens iPhone : **iOS 12.2 et plus**.
+A **[bitchat](https://github.com/permissionlesstech/bitchat)-compatible** client for older iPhones: **iOS 12.2 and later**.
 
-Conçu pour communiquer **en situation de crise, quand Internet est coupé**. Les messages passent de téléphone en téléphone par Bluetooth (mesh, jusqu'à 7 sauts), sans serveur ni réseau mobile, et RetroBitchat échange avec les utilisateurs de l'app bitchat officielle.
+Built for **crisis communication when the Internet is down**. Messages hop from phone to phone over Bluetooth (mesh, up to 7 hops), with no server and no cellular network. RetroBitchat talks to people using the official bitchat app.
 
-> **Version 1.2.** Projet non officiel, sans lien avec les auteurs de bitchat.
+> **Version 1.2.** Unofficial project, not affiliated with the bitchat authors.
 
 ## Installation
 
-Une seule `.ipa` pour tous les appareils, dans les [Releases](../../releases) :
+One `.ipa` for every device, in [Releases](../../releases):
 
-| Appareil | Méthode |
+| Device | Method |
 |---|---|
-| iOS 12.2 – 13 jailbreaké | AppSync Unified |
+| iOS 12.2 – 13, jailbroken | AppSync Unified |
 | iOS 14.0 – 17.0 | TrollStore |
-| iOS 17.1 et plus | utilisez le bitchat officiel de l'App Store, compatible avec RetroBitchat |
+| iOS 17.1 and later | use the official bitchat from the App Store; it works with RetroBitchat |
 
-## Ce qui fonctionne
+## What works
 
-**Mesh Bluetooth (hors ligne)**
-- Salon public avec les appareils proches, relais automatique jusqu'à 7 sauts.
-- Annonces et messages signés (Ed25519), identité vérifiable par empreinte.
-- Messages privés chiffrés de bout en bout (Noise XX), accusés reçu et lu.
-- Photos et messages vocaux, en public ou en privé (chiffrés en privé), avec accusés de réception.
-- Rattrapage automatique des messages, photos et vocaux manqués quand deux téléphones se croisent.
-- Courrier porté à la main : un message privé pour quelqu'un hors de portée est confié aux voisins, qui le remettent en le croisant. Ils ne peuvent pas le lire.
-- Fonctionne en arrière-plan : si iOS ferme l'app, il la relance au prochain événement Bluetooth.
-- Modes d'énergie : normal, économie de batterie, et relais seul (vieil iPhone branché et posé en hauteur, avec tableau de bord).
-- Journal de diagnostic intégré (Réglages), pour comprendre un problème sur le terrain.
+**Bluetooth mesh (offline)**
+- Public chat with nearby devices, automatic relaying up to 7 hops.
+- Signed announcements and messages (Ed25519), identity checkable by fingerprint.
+- End-to-end encrypted private messages (Noise XX), with delivered and read receipts.
+- Receiving photos and voice notes, public or private (encrypted in private).
+- Automatic catch-up of missed messages, photos and voice notes when two phones meet.
+- Hand-carried courier: a private message for someone out of range is handed to neighbours, who deliver it when they meet them. They cannot read it.
+- Keeps running in the background while the app is alive. If iOS closes it, reopen it.
+- Energy modes: normal, battery saver, and relay-only (an old iPhone left plugged in up high, with a dashboard).
+- Unread count per conversation and on the app icon; swipe left to delete a conversation.
+- Built-in diagnostic log (Settings) to understand problems in the field.
 
-**Compatibilité avec l'officiel** : même format binaire, mêmes règles de relais, de fragmentation et de chiffrement, même preuve de capacité pour les médias privés chiffrés.
+**Compatibility with the official app**: same binary format, same relay, fragmentation and encryption rules, same capability proof for encrypted private media.
 
-## Ce qui n'est pas implémenté
+## Known issue
 
-| Fonction de bitchat | Statut | Pourquoi |
+- **Sending photos and voice notes to the official app** shows as sent but does not arrive yet. Receiving from the official app works. Under investigation.
+
+## Not implemented
+
+| bitchat feature | Status | Why |
 |---|---|---|
-| Tor (masquer l'adresse IP en ligne) | ⏸ plus tard | Intégré à l'app, Tor pèse environ 20 Mo et beaucoup de mémoire pour un iPhone 5s (1 Go). Piste retenue pour plus tard : un démon `tor` sur appareil jailbreaké, ou Tor intégré. |
-| Mode en ligne (Nostr) | 🧪 présent, non prioritaire | Canaux par zone et messages privés dans ces canaux. Sans Tor, l'adresse IP est visible des relais, donc ce mode n'est pas mis en avant. |
-| Messages privés en ligne entre favoris du mesh | ❌ | Dépend du système de favoris de bitchat, non porté. |
-| Notifications push | ❌ | Nécessitent un profil Apple (App Store). Inutile hors ligne : on consulte l'app. |
-| Pont LoRa (boîtier Meshtastic) | ⏸ mis de côté | Demande un matériel dédié. |
-| Talkie-walkie en direct, Wi-Fi Aware, distance UWB | ❌ | API ou matériel récents (iOS 16 à 26). |
-| Groupes, tableau d'affichage, prékeys, vouch, paiements Cashu | ❌ | Non prioritaires pour la communication de crise. Ces paquets sont quand même relayés pour les autres utilisateurs. |
+| Tor (hide your IP online) | ⏸ later | Bundled in the app, Tor costs about 20 MB and a lot of memory on an iPhone 5s (1 GB). Planned options: a `tor` daemon on jailbroken devices, or bundled Tor. |
+| Online mode (Nostr) | 🧪 present, not a priority | Location channels and private messages in them. Without Tor your IP is visible to relays, so this mode is not promoted. |
+| Online private messages between mesh favourites | ❌ | Depends on bitchat's favourites system, not ported. |
+| Push notifications | ❌ | Require an Apple profile (App Store). Not needed offline: you open the app. |
+| LoRa bridge (Meshtastic box) | ⏸ set aside | Needs dedicated hardware. |
+| Live walkie-talkie, Wi-Fi Aware, UWB distance | ❌ | Recent APIs or hardware (iOS 16 to 26). |
+| Groups, board, prekeys, vouch, Cashu payments | ❌ | Not a priority for crisis communication. These packets are still relayed for other users. |
 
-## Pourquoi le hors-ligne d'abord
+## Why offline first
 
-Le scénario visé est une communication ponctuelle quand Internet est coupé. Le mesh Bluetooth ne dépend d'aucune infrastructure et n'expose aucune adresse IP.
+The target scenario is occasional communication when the Internet is cut. The Bluetooth mesh needs no infrastructure and exposes no IP address.
 
-Le mode en ligne coûte cher sur les anciens iOS : pas de WebSocket natif sur iOS 12 (client écrit à la main), pas de CryptoKit avant iOS 13 (secp256k1, ChaCha20 et les enveloppes NIP-17 compilés depuis les sources), et une adresse IP visible des relais tant que Tor n'est pas intégré.
+Online mode is costly on old iOS: no native WebSocket on iOS 12 (hand-written client), no CryptoKit before iOS 13 (secp256k1, ChaCha20 and NIP-17 envelopes compiled from source), and an IP address visible to relays until Tor is integrated.
 
-## Fonctions par version d'iOS
+## Features by iOS version
 
-Un seul binaire. Chaque fonction s'active selon la version d'iOS et le matériel. Réglages › Capacités montre ce qui est actif sur votre appareil.
+One binary. Each feature turns on depending on the iOS version and hardware. Settings › Capabilities shows what is active on your device.
 
-| Version | Ajouts |
+| Version | Adds |
 |---|---|
-| iOS 12.2 | tout le mesh Bluetooth, messages privés, photos et vocaux, rattrapage, courrier, modes d'énergie |
-| iOS 13 | WebSocket natif, tâches d'arrière-plan BGTask |
-| iOS 14 | images WebP natives, distance UWB (iPhone 11 et suivants) |
+| iOS 12.2 | the whole Bluetooth mesh, private messages, photos and voice notes, catch-up, courier, energy modes |
+| iOS 13 | native WebSocket, BGTask background tasks |
+| iOS 14 | native WebP images, UWB distance (iPhone 11 and later) |
 
-## Vérifications
+## Checks
 
-Tests automatiques à chaque build :
-- vecteurs officiels de bitchat (Noise, format filaire, courrier) ;
-- vecteurs indépendants pour Ed25519, Schnorr (BIP-340), NIP-01 et NIP-44 ;
-- simulations de réseau à plusieurs sauts avec des liens de 182 octets (iPhone 5s) : relais, fragments, messages privés, rattrapage, courrier, fichiers.
+Automated tests on every build:
+- official bitchat vectors (Noise, wire format, courier);
+- independent vectors for Ed25519, Schnorr (BIP-340), NIP-01 and NIP-44;
+- multi-hop network simulations with 182-byte links (iPhone 5s): relaying, fragments, private messages, catch-up, courier, files.
 
-La CI vérifie aussi que le binaire cible bien iOS 12.2 et qu'aucun framework iOS 13+ n'est lié en dur.
+CI also checks that the binary targets iOS 12.2 and links no iOS 13+ framework.
 
-## Structure
+## Layout
 
-- `Packages/BitchatCore` : protocole, Noise, mesh, synchronisation, Nostr. Code porté de bitchat, sans dépendance iOS 13+ : [Monocypher](https://monocypher.org) (BSD-2/CC0), libsecp256k1 (MIT) et CommonCrypto, compilés depuis les sources.
-- `App/` : application UIKit.
-- `docs/` : vecteurs de test officiels.
-- `project.yml` : projet Xcode généré par [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+- `Packages/BitchatCore`: protocol, Noise, mesh, sync, Nostr. Code ported from bitchat, with no iOS 13+ dependency: [Monocypher](https://monocypher.org) (BSD-2/CC0), libsecp256k1 (MIT) and CommonCrypto, compiled from source.
+- `App/`: UIKit app.
+- `docs/`: official test vectors.
+- `project.yml`: Xcode project generated by [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
-## Compiler
+## Build
 
 ```sh
 brew install xcodegen ldid
@@ -85,8 +90,8 @@ xcodegen generate
 swift test --package-path Packages/BitchatCore
 ```
 
-Pousser un tag `v*` publie automatiquement l'`.ipa` dans les Releases.
+Every push to `main` rebuilds the `.ipa` and replaces it in the current Release.
 
-## Licence
+## License
 
-Domaine public ([Unlicense](LICENSE)), comme bitchat. Le code protocole provient de [permissionlesstech/bitchat](https://github.com/permissionlesstech/bitchat).
+Public domain ([Unlicense](LICENSE)), like bitchat. Protocol code comes from [permissionlesstech/bitchat](https://github.com/permissionlesstech/bitchat).
