@@ -56,26 +56,19 @@ jobs:
         with:
           name: RetroBitchat-ipa
           path: ${{ steps.pkg.outputs.file }}
-      - name: Choisir le tag de la Release
-        id: tag
+      - name: Remplacer la Release principale
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(grep MARKETING_VERSION project.yml | sed -E 's/.*"(.*)"/\1/')
-          # Première publication d'une version : vX.Y.Z ; ensuite : vX.Y.Z-build.N
-          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "tag=v$VERSION-build.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Release
-        if: steps.tag.outputs.tag != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: RetroBitchat ${{ steps.tag.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          files: ${{ steps.pkg.outputs.file }}
-          body_path: docs/RELEASE_NOTES.md
-          make_latest: true
+          TAG="v$VERSION"
+          # Une seule Release par version : on supprime l'ancienne (et les anciens tags -build).
+          for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName'); do
+            case "$t" in "$TAG"|"$TAG"-build.*) gh release delete "$t" --repo "$GITHUB_REPOSITORY" --cleanup-tag -y ;; esac
+          done
+          for t in $(git ls-remote --tags origin | sed 's#.*refs/tags/##' | grep -E "^$TAG(-build\.[0-9]+)?$" || true); do
+            git push origin ":refs/tags/$t" || true
+          done
+          gh release create "$TAG" "${{ steps.pkg.outputs.file }}" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "RetroBitchat $TAG" --notes-file docs/RELEASE_NOTES.md --latest

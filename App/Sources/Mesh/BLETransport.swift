@@ -66,8 +66,7 @@ final class BLETransport: NSObject {
     private struct OutgoingLink {
         let peripheral: CBPeripheral
         var characteristic: CBCharacteristic?
-        var pending: [Data] = []   // fragments (photos, vocaux)
-        var urgent: [Data] = []    // trames isolées : messages, annonces, handshakes
+        var pending: [Data] = []
     }
     private var outgoing: [UUID: OutgoingLink] = [:]
     private var connecting: Set<UUID> = []
@@ -75,8 +74,6 @@ final class BLETransport: NSObject {
     // Liens où l'on est périphérique : centraux abonnés.
     private var subscribed: [UUID: CBCentral] = [:]
     private var notifyBacklog: [(data: Data, central: CBCentral)] = []
-    /// Trames isolées (messages, annonces) : servies avant les fragments.
-    private var notifyUrgent: [(data: Data, central: CBCentral)] = []
 
     private(set) var radioState: RadioState = .unknown
 
@@ -93,9 +90,9 @@ final class BLETransport: NSObject {
                 CBCentralManagerOptionRestoreIdentifierKey: "retrobitchat.central",
                 CBCentralManagerOptionShowPowerAlertKey: true,
             ])
-            self.peripheralManager = CBPeripheralManager(delegate: self, queue: self.queue, options: [
-                CBPeripheralManagerOptionRestoreIdentifierKey: "retrobitchat.peripheral",
-            ])
+            // Pas de restauration côté périphérique : le service est republié
+            // à chaque démarrage, sinon l'officiel ne peut plus nous écrire.
+            self.peripheralManager = CBPeripheralManager(delegate: self, queue: self.queue, options: nil)
         }
     }
 
@@ -117,7 +114,7 @@ final class BLETransport: NSObject {
                 MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien sortant (max \(limit) o)")
             }
             schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
-                self?.write(frame, to: id, characteristic: characteristic, bulk: frames.count > 1)
+                self?.write(frame, to: id, characteristic: characteristic)
             }
         }
         for (id, central) in subscribed where Self.incomingLinkID(id) != excluding {
@@ -142,14 +139,9 @@ final class BLETransport: NSObject {
         schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
             guard let self = self, let characteristic = self.localCharacteristic,
                   self.subscribed[central.identifier] != nil else { return }
-            let bulk = frames.count > 1
-            if !self.notifyUrgent.isEmpty || (bulk && !self.notifyBacklog.isEmpty)
+            if !self.notifyBacklog.isEmpty
                 || !self.peripheralManager.updateValue(frame, for: characteristic, onSubscribedCentrals: [central]) {
-                if bulk {
-                    if self.notifyBacklog.count < 2048 { self.notifyBacklog.append((frame, central)) }
-                } else {
-                    self.notifyUrgent.append((frame, central))
-                }
+                self.notifyBacklog.append((frame, central))
             }
         }
     }
@@ -161,7 +153,7 @@ final class BLETransport: NSObject {
             let limit = out.peripheral.maximumWriteValueLength(for: .withoutResponse)
             let frames = MeshFraming.frames(for: packet, linkLimit: limit)
             schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
-                self?.write(frame, to: id, characteristic: characteristic, bulk: frames.count > 1)
+                self?.write(frame, to: id, characteristic: characteristic)
             }
             return
         }
@@ -171,42 +163,28 @@ final class BLETransport: NSObject {
         }
     }
 
-    private func write(_ frame: Data, to id: UUID, characteristic: CBCharacteristic, bulk: Bool = false) {
+    private func write(_ frame: Data, to id: UUID, characteristic: CBCharacteristic) {
         guard var link = outgoing[id] else { return }
-        if link.urgent.isEmpty && link.pending.isEmpty && link.peripheral.canSendWriteWithoutResponse {
+        if link.pending.isEmpty && link.peripheral.canSendWriteWithoutResponse {
             link.peripheral.writeValue(frame, for: characteristic, type: .withoutResponse)
-        } else if !bulk {
-            // Messages, annonces, handshakes : jamais derrière les fragments d'une photo.
-            link.urgent.append(frame)
-            outgoing[id] = link
-        } else if link.pending.count < 2048 {
+        } else if link.pending.count < 512 {
             link.pending.append(frame)
             outgoing[id] = link
         } else {
-            MeshDiagnostics.shared.log("✗ file d'envoi pleine : fragment abandonné")
+            MeshDiagnostics.shared.log("✗ file d'envoi pleine : trame abandonnée")
         }
     }
 
     private func flushPending(for peripheral: CBPeripheral) {
         guard var link = outgoing[peripheral.identifier], let characteristic = link.characteristic else { return }
-        while peripheral.canSendWriteWithoutResponse {
-            if !link.urgent.isEmpty {
-                peripheral.writeValue(link.urgent.removeFirst(), for: characteristic, type: .withoutResponse)
-            } else if !link.pending.isEmpty {
-                peripheral.writeValue(link.pending.removeFirst(), for: characteristic, type: .withoutResponse)
-            } else { break }
+        while !link.pending.isEmpty && peripheral.canSendWriteWithoutResponse {
+            peripheral.writeValue(link.pending.removeFirst(), for: characteristic, type: .withoutResponse)
         }
         outgoing[peripheral.identifier] = link
     }
 
     private func flushNotifyBacklog() {
         guard let characteristic = localCharacteristic else { return }
-        while let next = notifyUrgent.first {
-            guard subscribed[next.central.identifier] != nil else { notifyUrgent.removeFirst(); continue }
-            guard peripheralManager.updateValue(next.data, for: characteristic,
-                                                onSubscribedCentrals: [next.central]) else { return }
-            notifyUrgent.removeFirst()
-        }
         while let next = notifyBacklog.first {
             guard subscribed[next.central.identifier] != nil else {
                 notifyBacklog.removeFirst()
@@ -361,27 +339,10 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
 
 extension BLETransport: CBPeripheralManagerDelegate {
 
-    func peripheralManager(_ peripheral: CBPeripheralManager, willRestoreState dict: [String: Any]) {
-        let services = dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService] ?? []
-        if let service = services.first(where: { $0.uuid == Self.serviceUUID }),
-           let characteristic = service.characteristics?.first(where: { $0.uuid == Self.characteristicUUID }) as? CBMutableCharacteristic {
-            localCharacteristic = characteristic
-            for central in characteristic.subscribedCentrals ?? [] { subscribed[central.identifier] = central }
-            MeshDiagnostics.shared.log("↺ restauration du service : \(subscribed.count) abonné(s)")
-        }
-    }
-
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         updateRadioState()
         guard peripheral.state == .poweredOn else {
-            subscribed.removeAll(); notifyBacklog.removeAll(); notifyUrgent.removeAll(); localCharacteristic = nil
-            return
-        }
-        if localCharacteristic != nil {
-            // Service restauré : il suffit de reprendre l'annonce radio.
-            if !peripheral.isAdvertising {
-                peripheral.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [Self.serviceUUID]])
-            }
+            subscribed.removeAll(); notifyBacklog.removeAll(); localCharacteristic = nil
             return
         }
         let characteristic = CBMutableCharacteristic(
