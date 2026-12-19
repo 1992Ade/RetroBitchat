@@ -12,41 +12,8 @@
 
 import Foundation
 
-/// Identifiant stable d'un média privé, identique à bitchat : sert d'accusé
-/// de réception. N'existe que pour les noms « img_<UUID>.jpg » et
-/// « voice_<UUID ou 16 hex>.m4a ».
-public enum PrivateMediaMessageIdentity {
-    static let domain = Data("bitchat-private-media-message-v1".utf8)
-
-    public static func stableID(senderPeerID: PeerID, recipientPeerID: PeerID, fileName: String?) -> String? {
-        guard let fileName = fileName, !fileName.isEmpty else { return nil }
-        let leafName = (fileName as NSString).lastPathComponent
-        guard leafName == fileName else { return nil }
-        let path = leafName as NSString
-        let stem = path.deletingPathExtension
-        let ext = path.pathExtension.lowercased()
-        if stem.hasPrefix("img_") {
-            guard ext == "jpg" || ext == "jpeg" else { return nil }
-        } else if stem.hasPrefix("voice_") {
-            guard ext == "m4a" else { return nil }
-        } else {
-            return nil
-        }
-        let token = stem.split(separator: "_").last.map(String.init)
-        let hasUUID = token.flatMap(UUID.init(uuidString:)) != nil
-        let burst = stem.hasPrefix("voice_") ? String(stem.dropFirst("voice_".count)) : ""
-        let hasBurst = burst.count == 16 && burst.allSatisfy(\.isHexDigit)
-        guard hasUUID || hasBurst else { return nil }
-
-        var input = domain
-        for field in [senderPeerID.id, recipientPeerID.id, leafName].map({ Data($0.utf8) }) {
-            var length = UInt32(field.count).bigEndian
-            withUnsafeBytes(of: &length) { input.append(contentsOf: $0) }
-            input.append(field)
-        }
-        return "media-" + String(input.sha256Hash().hexEncodedString().prefix(32))
-    }
-}
+// L'identifiant stable des médias privés (PrivateMediaMessageIdentity) vient
+// tel quel de bitchat, dans BitchatFilePacket.swift.
 
 public struct MeshFile: Equatable {
     public let id: String
