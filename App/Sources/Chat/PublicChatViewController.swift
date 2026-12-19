@@ -97,6 +97,8 @@ final class PublicChatViewController: UIViewController {
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(messagesChanged), name: .meshMessagesChanged, object: nil)
         nc.addObserver(self, selector: #selector(stateChanged), name: .meshStateChanged, object: nil)
+        nc.addObserver(self, selector: #selector(stateChanged), name: .meshPrivateChanged, object: nil)
+        nc.addObserver(self, selector: #selector(appBecameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         nc.addObserver(self, selector: #selector(keyboardChanged(_:)),
                        name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         stateChanged()
@@ -105,6 +107,17 @@ final class PublicChatViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
+        MeshService.shared.isViewingPublicChat = true
+        MeshService.shared.markPublicRead()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        MeshService.shared.isViewingPublicChat = false
+    }
+
+    @objc private func appBecameActive() {
+        if MeshService.shared.isViewingPublicChat { MeshService.shared.markPublicRead() }
     }
 
     @objc private func messagesChanged() {
@@ -124,7 +137,9 @@ final class PublicChatViewController: UIViewController {
             let peers = mesh.peers.count
             statusLabel.text = "\(mesh.nickname) · \(mesh.linkCount) lien(s) · \(peers) pair(s) sur le mesh"
         }
-        navigationItem.rightBarButtonItems?.first?.title = "Pairs (\(mesh.peers.count))"
+        let privateUnread = mesh.unreadCounts.values.reduce(0, +)
+        navigationItem.rightBarButtonItems?.first?.title = privateUnread > 0
+            ? "Pairs ● \(privateUnread)" : "Pairs (\(mesh.peers.count))"
     }
 
     @objc private func keyboardChanged(_ note: Notification) {

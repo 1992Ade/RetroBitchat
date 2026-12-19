@@ -9,6 +9,7 @@
 import Foundation
 import Security
 import UIKit
+import UserNotifications
 import BitchatCore
 
 extension Notification.Name {
@@ -81,7 +82,14 @@ final class MeshService: NSObject {
     private(set) var fingerprint: String = ""
     /// Conversations privées, par identifiant de pair.
     private(set) var conversations: [String: [MeshPrivateMessage]] = [:]
-    private(set) var unreadPeers: Set<String> = []
+    /// Messages non lus par conversation privée (clé = identifiant du pair).
+    private(set) var unreadCounts: [String: Int] = [:]
+    var unreadPeers: Set<String> { Set(unreadCounts.filter { $0.value > 0 }.keys) }
+    /// Messages du salon public arrivés pendant qu'on ne le regardait pas.
+    private(set) var publicUnread = 0
+    /// Mis à jour par l'écran du salon public.
+    var isViewingPublicChat = false
+    var totalUnread: Int { publicUnread + unreadCounts.values.reduce(0, +) }
     /// Fichiers (photos, vocaux) du salon public et des conversations privées.
     private(set) var publicFiles: [MeshFile] = []
     private(set) var privateFiles: [String: [MeshFile]] = [:]
@@ -196,7 +204,8 @@ final class MeshService: NSObject {
 
     /// Marque la conversation comme lue et envoie les accusés de lecture.
     func markConversationRead(_ peerID: PeerID) {
-        guard unreadPeers.remove(peerID.id) != nil else { return }
+        guard unreadCounts.removeValue(forKey: peerID.id) != nil else { return }
+        updateBadge()
         let ids = (conversations[peerID.id] ?? []).filter { !$0.isOwn }.suffix(20).map(\.id)
         transport.queue.async {
             for id in ids { self.engine.sendReadReceipt(for: id, to: peerID) }
@@ -216,7 +225,7 @@ final class MeshService: NSObject {
         list.append(message)
         if list.count > Self.maxStoredMessages { list.removeFirst(list.count - Self.maxStoredMessages) }
         conversations[message.peerID.id] = list
-        if !message.isOwn { unreadPeers.insert(message.peerID.id) }
+        if !message.isOwn { incrementUnread(message.peerID.id) }
         NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
     }
 
@@ -240,25 +249,78 @@ final class MeshService: NSObject {
     }
 
     func sendFile(_ data: Data, fileName: String, mimeType: String, to peerID: PeerID?) {
+        MeshDiagnostics.shared.log("📎 envoi demandé : \(fileName) (\(data.count) o) \(peerID.map { "vers " + $0.id.prefix(8) } ?? "au salon")")
         transport.queue.async {
-            let file = peerID.map { self.engine.sendPrivateFile(data, fileName: fileName, mimeType: mimeType, to: $0) }
-                ?? self.engine.sendPublicFile(data, fileName: fileName, mimeType: mimeType)
-            guard let sent = file else { return }
+            let file: MeshFile?
+            if let peerID = peerID {
+                file = self.engine.sendPrivateFile(data, fileName: fileName, mimeType: mimeType, to: peerID)
+            } else {
+                file = self.engine.sendPublicFile(data, fileName: fileName, mimeType: mimeType)
+            }
+            guard let sent = file else {
+                MeshDiagnostics.shared.log("📎 ✗ le moteur a refusé le fichier")
+                DispatchQueue.main.async { self.notifyFileFailure() }
+                return
+            }
             DispatchQueue.main.async { self.appendFile(sent) }
         }
+    }
+
+    private func notifyFileFailure() {
+        guard let top = UIApplication.shared.keyWindow?.rootViewController else { return }
+        var presenter = top
+        while let next = presenter.presentedViewController { presenter = next }
+        let alert = UIAlertController(title: "Envoi impossible",
+                                      message: "Le fichier n'a pas pu être préparé. Voir Réglages › Journal.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        presenter.present(alert, animated: true)
     }
 
     private func appendFile(_ file: MeshFile) {
         _ = MediaStore.save(file)
         if let peer = file.privatePeer {
             privateFiles[peer.id, default: []].append(file)
-            if !file.isOwn { unreadPeers.insert(peer.id) }
+            if !file.isOwn { incrementUnread(peer.id) }
             NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
         } else {
             guard !publicFiles.contains(where: { $0.id == file.id }) else { return }
             publicFiles.append(file)
+            if !file.isOwn { incrementPublicUnread() }
             if publicFiles.count > 100 { publicFiles.removeFirst(publicFiles.count - 100) }
             NotificationCenter.default.post(name: .meshMessagesChanged, object: nil)
+        }
+    }
+
+    // MARK: - Non-lus et badge
+
+    private func incrementUnread(_ key: String) {
+        unreadCounts[key, default: 0] += 1
+        updateBadge()
+    }
+
+    private func incrementPublicUnread() {
+        guard !(isViewingPublicChat && UIApplication.shared.applicationState == .active) else { return }
+        publicUnread += 1
+        updateBadge()
+    }
+
+    func markPublicRead() {
+        guard publicUnread > 0 else { return }
+        publicUnread = 0
+        updateBadge()
+        NotificationCenter.default.post(name: .meshPrivateChanged, object: nil)
+    }
+
+    /// Pastille de l'icône = total des non-lus (salon + conversations).
+    func updateBadge() {
+        UIApplication.shared.applicationIconBadgeNumber = totalUnread
+    }
+
+    /// iOS exige l'autorisation des notifications pour afficher la pastille.
+    func requestBadgePermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.badge]) { _, _ in
+            DispatchQueue.main.async { self.updateBadge() }
         }
     }
 
@@ -284,6 +346,7 @@ final class MeshService: NSObject {
     private func append(_ message: MeshPublicMessage) {
         guard !messages.contains(where: { $0.id == message.id }) else { return }
         messages.append(message)
+        if !message.isOwn { incrementPublicUnread() }
         messages.sort { $0.timestamp < $1.timestamp }
         if messages.count > Self.maxStoredMessages {
             messages.removeFirst(messages.count - Self.maxStoredMessages)

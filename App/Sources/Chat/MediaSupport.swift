@@ -10,6 +10,8 @@ import AVFoundation
 import UIKit
 import BitchatCore
 
+private func mediaLog(_ s: String) { MeshDiagnostics.shared.log("📎 " + s) }
+
 enum MediaLimits {
     /// Le BLE d'un vieil iPhone avance à quelques Ko/s : on vise petit.
     // Comme bitchat : 448 px, JPEG 0,82.
@@ -162,6 +164,7 @@ final class VoiceRecorderController: UIViewController {
             AVEncoderBitRateKey: 24_000,
         ]
         guard let rec = try? AVAudioRecorder(url: url, settings: settings), rec.record(forDuration: MediaLimits.voiceMaxSeconds) else {
+            mediaLog("✗ l'enregistreur n'a pas démarré")
             denied(); return
         }
         recorder = rec
@@ -178,7 +181,12 @@ final class VoiceRecorderController: UIViewController {
         timer?.invalidate()
         recorder?.stop()
         recorder = nil
-        if let data = try? Data(contentsOf: url), data.count > 0 { onFinish?(data) }
+        if let data = try? Data(contentsOf: url), data.count > 0 {
+            mediaLog("vocal prêt (\(data.count) o), envoi")
+            onFinish?(data)
+        } else {
+            mediaLog("✗ enregistrement vide ou illisible")
+        }
         dismiss(animated: true)
     }
 
@@ -211,36 +219,59 @@ final class AttachmentFlow: NSObject, UIImagePickerControllerDelegate, UINavigat
         let sheet = UIAlertController(title: nil, message: "Les fichiers passent lentement sur le Bluetooth.",
                                       preferredStyle: .actionSheet)
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            sheet.addAction(UIAlertAction(title: "Prendre une photo", style: .default) { _ in self.pick(.camera) })
+            sheet.addAction(UIAlertAction(title: "Prendre une photo", style: .default) { _ in self.afterSheet { self.pick(.camera) } })
         }
-        sheet.addAction(UIAlertAction(title: "Choisir une photo", style: .default) { _ in self.pick(.photoLibrary) })
-        sheet.addAction(UIAlertAction(title: "Message vocal", style: .default) { _ in self.recordVoice() })
+        sheet.addAction(UIAlertAction(title: "Choisir une photo", style: .default) { _ in self.afterSheet { self.pick(.photoLibrary) } })
+        sheet.addAction(UIAlertAction(title: "Message vocal", style: .default) { _ in self.afterSheet { self.recordVoice() } })
         sheet.addAction(UIAlertAction(title: "Annuler", style: .cancel))
         sheet.popoverPresentationController?.sourceView = sourceView
         sheet.popoverPresentationController?.sourceRect = sourceView.bounds
         retainSelf = self
+        mediaLog("menu joindre ouvert")
         host.present(sheet, animated: true)
     }
 
+    /// Attend que le menu soit vraiment fermé avant d'afficher autre chose :
+    /// sinon iOS peut refuser la présentation sans rien dire.
+    private func afterSheet(_ action: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: action)
+    }
+
+    /// Contrôleur le plus haut affiché, pour présenter par-dessus.
+    private var presenter: UIViewController? {
+        var top = host
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
+
     private func pick(_ source: UIImagePickerController.SourceType) {
+        guard UIImagePickerController.isSourceTypeAvailable(source) else {
+            mediaLog("source photo indisponible"); return
+        }
         let picker = UIImagePickerController()
         picker.sourceType = source
         picker.delegate = self
-        host?.present(picker, animated: true)
+        mediaLog(source == .camera ? "appareil photo ouvert" : "galerie ouverte")
+        presenter?.present(picker, animated: true)
     }
 
     private func recordVoice() {
         let recorder = VoiceRecorderController()
         recorder.onFinish = { [send] data in send(data, "voice_\(UUID().uuidString).m4a", "audio/mp4") }
-        host?.present(UINavigationController(rootViewController: recorder), animated: true)
+        mediaLog("enregistreur ouvert")
+        presenter?.present(UINavigationController(rootViewController: recorder), animated: true)
         retainSelf = nil
     }
 
     func imagePickerController(_ picker: UIImagePickerController,
                                didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         picker.dismiss(animated: true)
-        if let image = info[.originalImage] as? UIImage, let data = MediaStore.compressPhoto(image) {
+        let image = (info[.editedImage] ?? info[.originalImage]) as? UIImage
+        if let image = image, let data = MediaStore.compressPhoto(image) {
+            mediaLog("photo prête (\(data.count) o), envoi")
             send(data, "img_\(UUID().uuidString).jpg", "image/jpeg")
+        } else {
+            mediaLog(image == nil ? "✗ aucune image renvoyée par la galerie" : "✗ compression de la photo impossible")
         }
         retainSelf = nil
     }

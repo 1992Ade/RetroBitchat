@@ -4,4 +4,6 @@ Mesh Bluetooth hors ligne pour la communication de crise : salon public, message
 
 Non implémenté : Tor, push, LoRa, groupes, talkie-walkie en direct. Détails dans le README.
 
-Installation : télécharger `RetroBitchat-1.2.0.ipa` ci-dessous, puis l'installer avec TrollStore ou AppSync.
+Installation : télécharger le fichier `.ipa` ci-dessous, puis l'installer avec TrollStore ou AppSync.
+
+Nouveautés récentes : nombre de messages non lus par conversation et pastille sur l'icône de l'app, journal détaillé de l'envoi des photos et vocaux.

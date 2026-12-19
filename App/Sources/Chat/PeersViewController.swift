@@ -15,7 +15,7 @@ final class PeersViewController: UITableViewController {
         let peerID: PeerID
         let nickname: String
         let detail: String
-        let unread: Bool
+        let unread: Int
         let online: Bool
     }
 
@@ -49,14 +49,14 @@ final class PeersViewController: UITableViewController {
             let age = ageFormatter.string(from: Date().timeIntervalSince(peer.lastSeen)) ?? "?"
             result.append(Row(peerID: peer.peerID, nickname: peer.nickname,
                               detail: "vu il y a \(age) · \(Self.shortFingerprint(peer.fingerprint))",
-                              unread: mesh.unreadPeers.contains(peer.peerID.id), online: true))
+                              unread: mesh.unreadCounts[peer.peerID.id] ?? 0, online: true))
         }
         // Conversations avec des pairs qui ne sont plus à portée.
         for (key, messages) in mesh.conversations where !seen.contains(key) {
             guard let last = messages.last else { continue }
             result.append(Row(peerID: last.peerID, nickname: last.peerNickname,
                               detail: "hors de portée · dernier message : \(last.text.prefix(30))",
-                              unread: mesh.unreadPeers.contains(key), online: false))
+                              unread: mesh.unreadCounts[key] ?? 0, online: false))
         }
         rows = result
         tableView.reloadData()
@@ -79,7 +79,21 @@ final class PeersViewController: UITableViewController {
             return cell
         }
         let row = rows[indexPath.row]
-        cell.textLabel?.text = (row.unread ? "● " : "") + row.nickname
+        cell.textLabel?.text = row.nickname
+        cell.textLabel?.font = row.unread > 0 ? .boldSystemFont(ofSize: 17) : .systemFont(ofSize: 17)
+        if row.unread > 0 {
+            let badge = UILabel()
+            badge.text = " \(row.unread) "
+            badge.font = .boldSystemFont(ofSize: 13)
+            badge.textColor = .white
+            badge.backgroundColor = .systemRed
+            badge.textAlignment = .center
+            badge.layer.cornerRadius = 10
+            badge.layer.masksToBounds = true
+            badge.sizeToFit()
+            badge.frame.size = CGSize(width: max(20, badge.frame.width + 6), height: 20)
+            cell.accessoryView = badge
+        }
         cell.textLabel?.textColor = row.online ? .black : .gray
         cell.detailTextLabel?.text = row.detail
         cell.detailTextLabel?.textColor = .gray

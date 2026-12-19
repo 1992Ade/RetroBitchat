@@ -16,6 +16,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
         MeshService.shared.start()
+        MeshService.shared.requestBadgePermission()
         let nav = UINavigationController(rootViewController: PublicChatViewController())
         if MeshService.shared.energyMode == .relay {
             nav.pushViewController(RelayDashboardViewController(), animated: false)
