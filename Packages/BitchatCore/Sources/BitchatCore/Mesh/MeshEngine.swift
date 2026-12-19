@@ -264,6 +264,7 @@ public final class MeshEngine {
         if changed { delegate?.meshEngine(self, didProduce: .peerUpdated(peer)) }
         noiseKeyDirectory[key] = announce.noisePublicKey
         handOverCourierMail(to: peer, now: now)
+        resumeHandshakeIfWaiting(for: claimed, now: now)
         return true
     }
 

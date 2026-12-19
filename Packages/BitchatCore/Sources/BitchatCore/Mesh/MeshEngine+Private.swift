@@ -13,6 +13,9 @@ import Foundation
 
 extension MeshEngine {
 
+    static let handshakeRetryDelay: TimeInterval = 4
+
+
     /// Longueur maximale d'un message privé sur le mesh (TLV 1 octet, comme bitchat).
     public static let maxPrivateMessageBytes = PrivateMessagePacket.maxContentUTF8Bytes
 
@@ -85,7 +88,23 @@ extension MeshEngine {
     private func startHandshake(with peerID: PeerID, now: Date) {
         guard let (session, message1) = try? NoisePeerSession.initiate(localStatic: identity.noiseKey, now: now) else { return }
         sessions[peerID.id] = session
+        MeshDiagnostics.shared.log("→ handshake vers \(peerID.id.prefix(8))")
         sendDirected(type: .noiseHandshake, payload: message1, to: peerID, now: now)
+    }
+
+    /// Le pair est à portée (il vient de s'annoncer) et des messages l'attendent :
+    /// si aucune session n'avance depuis quelques secondes, on relance la poignée
+    /// de main, sans attendre l'expiration de 20 s (le premier message a pu se
+    /// perdre sur un lien qui s'est refermé).
+    func resumeHandshakeIfWaiting(for peerID: PeerID, now: Date) {
+        let key = peerID.id
+        guard let queued = pendingPrivate[key], !queued.isEmpty else { return }
+        if let session = sessions[key] {
+            if session.isEstablished { return }
+            guard now.timeIntervalSince(session.startedAt) > Self.handshakeRetryDelay else { return }
+        }
+        MeshDiagnostics.shared.log("↻ poignée de main relancée vers \(key.prefix(8)) (\(queued.count) en attente)")
+        startHandshake(with: peerID, now: now)
     }
 
     /// Relance les poignées de main bloquées (à appeler périodiquement).
