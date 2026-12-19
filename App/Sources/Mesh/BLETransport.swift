@@ -80,6 +80,10 @@ final class BLETransport: NSObject {
     private var nonBitchatUntil: [UUID: Date] = [:]
     private var serviceDiscoveryRetries: [UUID: Int] = [:]
     private var fullServiceDiscoveryTried: Set<UUID> = []
+    /// Connexions sortantes restées sans réponse, par téléphone. Typiquement
+    /// l'officiel déjà connecté à nous dans l'autre sens : inutile d'insister.
+    private var connectTimeouts: [UUID: Int] = [:]
+    private var connectBackoffUntil: [UUID: Date] = [:]
 
     // Liens où l'on est périphérique : centraux abonnés.
     private var subscribed: [UUID: CBCentral] = [:]
@@ -337,6 +341,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
             MeshDiagnostics.shared.log("◎ appareil bitchat repéré (signal \(RSSI.intValue) dBm)")
         }
         if let until = nonBitchatUntil[id], until > Date() { return }
+        if let until = connectBackoffUntil[id], until > Date() { return }
         guard outgoing[id] == nil, !connecting.contains(id),
               outgoing.count + connecting.count < tuning.maxOutgoingLinks,
               RSSI.intValue > -95, RSSI.intValue != 127 else { return }
@@ -349,7 +354,14 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         // Abandon si la connexion n'aboutit pas (marge pour les nouveaux essais de découverte).
         queue.asyncAfter(deadline: .now() + 15) { [weak self] in
             guard let self = self, self.connecting.contains(id) else { return }
-            MeshDiagnostics.shared.log("✗ connexion sortante abandonnée : pas abouti en 15 s")
+            let failures = self.connectTimeouts[id, default: 0] + 1
+            self.connectTimeouts[id] = failures
+            if failures >= 2 {
+                self.connectBackoffUntil[id] = Date().addingTimeInterval(120)
+                MeshDiagnostics.shared.log("✗ connexion sortante sans réponse (\(failures)×) : pause de 2 min pour ce téléphone")
+            } else {
+                MeshDiagnostics.shared.log("✗ connexion sortante abandonnée : pas abouti en 15 s")
+            }
             self.connecting.remove(id)
             self.outgoing[id] = nil
             central.cancelPeripheralConnection(peripheral)
@@ -423,6 +435,8 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         peripheral.setNotifyValue(true, for: characteristic)
         let id = peripheral.identifier
         connecting.remove(id)
+        connectTimeouts[id] = nil
+        connectBackoffUntil[id] = nil
         outgoing[id, default: OutgoingLink(peripheral: peripheral)].characteristic = characteristic
         MeshDiagnostics.shared.log("⇄ lien sortant ouvert (écriture max \(peripheral.maximumWriteValueLength(for: .withoutResponse)) o)")
         delegate?.transportStateDidChange(self)

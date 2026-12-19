@@ -312,6 +312,7 @@ extension MeshEngine {
             _ = sendEncrypted(ack, with: session, to: sender, now: now)
         case .delivered?:
             if let id = String(data: payload.data, encoding: .utf8) {
+                MeshDiagnostics.shared.log("✓ accusé « reçu » de \(sender.id.prefix(8)) pour \(id.hasPrefix("media-") ? "photo/vocal" : "message") \(id.prefix(10))")
                 acknowledge(id, from: sender.id)
                 delegate?.meshEngine(self, didProduce: .deliveryUpdate(messageID: id, peerID: sender, state: .delivered))
             }

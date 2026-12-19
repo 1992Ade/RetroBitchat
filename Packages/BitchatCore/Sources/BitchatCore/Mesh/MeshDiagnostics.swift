@@ -51,6 +51,7 @@ public final class MeshDiagnostics {
         case .requestSync?: return "sync"
         case .fileTransfer?: return "fichier"
         case .courierEnvelope?: return "courrier"
+        case .voiceFrame?: return "voix en direct (non gérée)"
         default: return String(format: "0x%02X", raw)
         }
     }
