@@ -142,6 +142,7 @@ extension MeshEngine {
             return
         }
         delegate?.meshEngine(self, didProduce: .sessionEstablished(peerID))
+        sendAuthenticatedPeerState(with: session, to: peerID, now: now)
         let queued = pendingPrivate.removeValue(forKey: peerID.id) ?? []
         for item in queued {
             let ok = sendEncrypted(item.payload, with: session, to: peerID, now: now)
@@ -179,9 +180,42 @@ extension MeshEngine {
             }
         case .privateFile?:
             handlePrivateFile(payload.data, from: sender, timestamp: packet.timestamp)
+        case .authenticatedPeerState?:
+            handleAuthenticatedPeerState(payload.data, session: session, from: sender, now: now)
         default:
             break
         }
+    }
+
+    // MARK: - État authentifié (preuve de capacité des médias privés)
+
+    /// Envoie nos capacités et notre clé de signature à l'intérieur de la session.
+    private func sendAuthenticatedPeerState(with session: NoisePeerSession, to peerID: PeerID, now: Date) {
+        let state = AuthenticatedPeerStatePacket(capabilities: Self.localCapabilities,
+                                                 signingPublicKey: identity.signingPublicKey)
+        guard let body = state.encode() else { return }
+        let payload = NoisePayload(type: .authenticatedPeerState, data: body).encode()
+        _ = sendEncrypted(payload, with: session, to: peerID, now: now)
+        MeshDiagnostics.shared.log("→ état authentifié (médias privés chiffrés) vers \(peerID.id.prefix(8))")
+    }
+
+    private func handleAuthenticatedPeerState(_ data: Data, session: NoisePeerSession, from sender: PeerID, now: Date) {
+        guard let state = AuthenticatedPeerStatePacket.decode(from: data),
+              let remote = session.remoteStaticKey, PeerID(publicKey: remote).id == sender.id else {
+            MeshDiagnostics.shared.log("  ✗ état authentifié illisible de \(sender.id.prefix(8))")
+            return
+        }
+        // La clé de signature annoncée doit être celle prouvée dans la session.
+        if let peer = knownPeers.first(where: { $0.peerID == sender }), peer.signingPublicKey != state.signingPublicKey {
+            MeshDiagnostics.shared.log("  ✗ état authentifié : clé de signature différente de l'annonce")
+            return
+        }
+        session.peerStateVerified = true
+        MeshDiagnostics.shared.log("← état authentifié de \(sender.id.prefix(8)) (médias chiffrés : \(state.capabilities.contains(.privateMedia) ? "oui" : "non"))")
+        // Réponse en écho (bornée : l'officiel n'en renvoie qu'une par session).
+        guard session.peerStateReplies < 2 else { return }
+        session.peerStateReplies += 1
+        sendAuthenticatedPeerState(with: session, to: sender, now: now)
     }
 
     func nickname(for peerID: PeerID) -> String {

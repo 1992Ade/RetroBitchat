@@ -239,6 +239,25 @@ struct MeshEngineTests {
         #expect(a.events.contains { if case .privateMessage(let m) = $0 { return m.text == "oui" } else { return false } })
     }
 
+    @Test func authenticatedPeerStateIsExchangedWithoutLooping() throws {
+        let net = SimNetwork(linkLimit: 512)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        _ = a.engine.sendPrivateMessage("salut", to: b.engine.identity.peerID)
+        let before = net.framesSent
+        net.run()   // poignée de main, message, états authentifiés, échos : doit s'arrêter
+        #expect(net.framesSent - before < 60)
+        #expect(a.engine.sessions[b.engine.identity.peerID.id]?.peerStateVerified == true)
+        #expect(b.engine.sessions[a.engine.identity.peerID.id]?.peerStateVerified == true)
+        // L'annonce porte la capacité « médias privés ».
+        let collector = Collector()
+        a.engine.delegate = collector
+        a.engine.sendAnnounce()
+        let announce = try #require(AnnouncementPacket.decode(from: try #require(collector.packets.first).payload))
+        #expect(announce.capabilities?.contains(.privateMedia) == true)
+    }
+
     @Test func simultaneousHandshakesConverge() throws {
         let net = SimNetwork(linkLimit: 512)
         let a = net.add("A"), b = net.add("B")

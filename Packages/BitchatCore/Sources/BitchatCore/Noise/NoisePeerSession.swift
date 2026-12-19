@@ -45,6 +45,10 @@ final class NoisePeerSession {
     private(set) var state: State
     let startedAt: Date
     private(set) var messageCount: UInt64 = 0
+    /// Réponses « état authentifié » déjà envoyées dans cette session (anti-boucle).
+    var peerStateReplies = 0
+    /// L'état authentifié du pair a été reçu et vérifié dans cette session.
+    var peerStateVerified = false
 
     private init(state: State, now: Date) {
         self.state = state

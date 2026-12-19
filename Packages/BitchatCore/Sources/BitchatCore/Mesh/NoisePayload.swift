@@ -13,6 +13,7 @@ enum NoisePayloadType: UInt8 {
     case readReceipt = 0x02
     case delivered = 0x03
     case privateFile = 0x20
+    case authenticatedPeerState = 0x21
 }
 
 struct NoisePayload {

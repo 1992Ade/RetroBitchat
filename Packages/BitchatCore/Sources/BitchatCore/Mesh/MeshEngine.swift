@@ -79,6 +79,10 @@ public protocol MeshEngineDelegate: AnyObject {
 public final class MeshEngine {
 
     public static let maxMessageLength = 60_000
+
+    /// Capacités annoncées, comme bitchat : on gère les médias privés chiffrés
+    /// (NoisePayload 0x20). Rien d'autre tant que ce n'est pas implémenté.
+    static let localCapabilities: PeerCapabilities = [.privateMedia]
     static let dedupMaxCount = 1000
     static let dedupMaxAge: TimeInterval = 300
 
@@ -130,7 +134,8 @@ public final class MeshEngine {
             nickname: identity.nickname,
             noisePublicKey: identity.noisePublicKey,
             signingPublicKey: identity.signingPublicKey,
-            directNeighbors: nil)
+            directNeighbors: nil,
+            capabilities: Self.localCapabilities)
         guard let payload = announce.encode() else { return }
         broadcastOwn(type: .announce, payload: payload)
     }
