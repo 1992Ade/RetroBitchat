@@ -58,11 +58,16 @@ extension MeshEngine {
 
     private func sendEncrypted(_ payload: Data, with session: NoisePeerSession, to peerID: PeerID, now: Date) -> Bool {
         guard let ciphertext = try? session.encrypt(payload) else { return false }
-        sendDirected(type: .noiseEncrypted, payload: ciphertext, to: peerID, now: now)
+        let isFile = payload.first == NoisePayloadType.privateFile.rawValue
+        if isFile {
+            MeshDiagnostics.shared.log("→ fichier privé chiffré vers \(peerID.id.prefix(8)) (\(ciphertext.count) o, v2)")
+        }
+        sendDirected(type: .noiseEncrypted, payload: ciphertext, to: peerID, now: now, isPrivateFilePayload: isFile)
         return true
     }
 
-    private func sendDirected(type: MessageType, payload: Data, to peerID: PeerID, now: Date) {
+    private func sendDirected(type: MessageType, payload: Data, to peerID: PeerID, now: Date,
+                              isPrivateFilePayload: Bool = false) {
         let packet = BitchatPacket(
             type: type.rawValue,
             senderID: identity.peerIDData,
@@ -71,7 +76,8 @@ extension MeshEngine {
             payload: payload,
             signature: nil,
             ttl: RelayPolicy.maxTTL,
-            version: payload.count > 60_000 ? 2 : 1)  // v2 : longueur sur 4 octets (fichiers)
+            // Comme bitchat : fichiers privés toujours en v2, le reste en v1 (sauf > 60 Ko).
+            version: (payload.count > 60_000 || isPrivateFilePayload) ? 2 : 1)
         markSeen(Self.messageID(for: packet), now: now)
         delegate?.meshEngine(self, broadcast: packet, excluding: nil, delayMs: 0)
     }

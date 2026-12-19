@@ -110,6 +110,9 @@ final class BLETransport: NSObject {
             guard linkID != excluding, let characteristic = link.characteristic else { continue }
             let limit = link.peripheral.maximumWriteValueLength(for: .withoutResponse)
             let frames = MeshFraming.frames(for: packet, linkLimit: limit)
+            if frames.count > 20 {
+                MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien sortant (max \(limit) o)")
+            }
             schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
                 self?.write(frame, to: id, characteristic: characteristic)
             }
@@ -130,6 +133,9 @@ final class BLETransport: NSObject {
 
     private func notify(_ packet: BitchatPacket, to central: CBCentral) {
         let frames = MeshFraming.frames(for: packet, linkLimit: central.maximumUpdateValueLength)
+        if frames.count > 20 {
+            MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien entrant (max \(central.maximumUpdateValueLength) o)")
+        }
         schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
             guard let self = self, let characteristic = self.localCharacteristic,
                   self.subscribed[central.identifier] != nil else { return }
@@ -161,9 +167,11 @@ final class BLETransport: NSObject {
         guard var link = outgoing[id] else { return }
         if link.pending.isEmpty && link.peripheral.canSendWriteWithoutResponse {
             link.peripheral.writeValue(frame, for: characteristic, type: .withoutResponse)
-        } else if link.pending.count < 512 {
+        } else if link.pending.count < 8192 {
             link.pending.append(frame)
             outgoing[id] = link
+        } else {
+            MeshDiagnostics.shared.log("✗ file d'envoi pleine : trame abandonnée")
         }
     }
 

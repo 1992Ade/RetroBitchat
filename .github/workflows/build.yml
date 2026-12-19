@@ -10,84 +10,55 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  core-tests:
-    name: Tests BitchatCore (hôte macOS)
+  tests:
+    name: Tests BitchatCore
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-
-      - name: Choisir Xcode 16 (Swift Testing)
-        run: |
-          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
-          [ -n "$XC" ] && sudo xcode-select -s "$XC"
-          xcodebuild -version
-
+      - name: Xcode 16
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
       - name: swift test
         run: swift test --package-path Packages/BitchatCore
 
   ipa:
-    name: IPA (iOS 12.2+, non signée Apple)
+    name: IPA iOS 12.2+
     runs-on: macos-15
+    needs: tests
     steps:
       - uses: actions/checkout@v4
-
-      - name: Choisir Xcode
-        run: |
-          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
-          [ -n "$XC" ] && sudo xcode-select -s "$XC"
-          xcodebuild -version
-
+      - name: Xcode 16
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
       - name: Outils
         run: brew install xcodegen ldid
-
-      - name: Générer le projet
-        run: xcodegen generate
-
-      - name: Compiler
+      - name: Compilation
         run: |
-          xcodebuild \
-            -project RetroBitchat.xcodeproj \
-            -scheme RetroBitchat \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Vérifier la compatibilité iOS 12
+          xcodegen generate
+          xcodebuild -project RetroBitchat.xcodeproj -scheme RetroBitchat -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build -quiet
+      - name: Contrôle iOS 12.2
+        run: scripts/check_ios12.sh build/Build/Products/Release-iphoneos/RetroBitchat.app/RetroBitchat
+      - name: Paquet IPA
+        id: pkg
         run: |
-          APP=build/Build/Products/Release-iphoneos/RetroBitchat.app
-          BIN="$APP/RetroBitchat"
-          echo "== Version minimale"
-          MINOS=$(otool -l "$BIN" | grep -A4 LC_BUILD_VERSION | awk '/minos/{print $2; exit}')
-          echo "minos $MINOS"
-          [ "$MINOS" = "12.2" ] || { echo "::error::Cible minimale inattendue : $MINOS (attendu 12.2)"; exit 1; }
-          echo "== Frameworks liés"
-          otool -L "$BIN"
-          # Ces frameworks n'existent pas sur iOS 12 : un lien fort ferait planter dyld.
-          if otool -L "$BIN" | grep -E "CryptoKit|Combine|SwiftUI|NearbyInteraction|BackgroundTasks|Observation|PushToTalk" | grep -v "weak"; then
-            echo "::error::Framework iOS 13+ lié en dur : l'app ne se lancerait pas sur iOS 12"
-            exit 1
-          fi
-
-      - name: Empaqueter l'IPA (fakesign ldid)
-        run: |
+          VERSION=$(grep MARKETING_VERSION project.yml | sed -E 's/.*"(.*)"/\1/')
           APP=build/Build/Products/Release-iphoneos/RetroBitchat.app
           ldid -S "$APP/RetroBitchat"
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-          zip -qry RetroBitchat.ipa Payload
-          ls -lh RetroBitchat.ipa
-
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qry "RetroBitchat-$VERSION.ipa" Payload
+          echo "file=RetroBitchat-$VERSION.ipa" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: RetroBitchat-ipa
-          path: RetroBitchat.ipa
-
-      - name: Publier la release (tags v*)
+          path: ${{ steps.pkg.outputs.file }}
+      - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: RetroBitchat.ipa
+          files: ${{ steps.pkg.outputs.file }}
+          body_path: docs/RELEASE_NOTES.md
