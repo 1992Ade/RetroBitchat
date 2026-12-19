@@ -81,6 +81,7 @@ final class FragmentAssembler {
         var chunks: [Int: Data]
         var bytes: Int
         let started: Date
+        var lastFragmentAt: Date
     }
 
     private var assemblies: [String: Assembly] = [:]
@@ -88,10 +89,18 @@ final class FragmentAssembler {
     let maxBytesPerAssembly: Int
     let maxAge: TimeInterval
 
-    init(maxAssemblies: Int = 128, maxBytesPerAssembly: Int = 1_100_000, maxAge: TimeInterval = 30) {
+    /// Durée absolue maximale d'un assemblage, même s'il progresse.
+    let hardMaxAge: TimeInterval
+
+    /// Comme bitchat : un assemblage reste vivant tant que des fragments
+    /// arrivent (`maxAge` depuis le dernier fragment). Une photo met plus de
+    /// 30 s à traverser le Bluetooth d'un vieil iPhone.
+    init(maxAssemblies: Int = 128, maxBytesPerAssembly: Int = 1_100_000,
+         maxAge: TimeInterval = 30, hardMaxAge: TimeInterval = 600) {
         self.maxAssemblies = maxAssemblies
         self.maxBytesPerAssembly = maxBytesPerAssembly
         self.maxAge = maxAge
+        self.hardMaxAge = hardMaxAge
     }
 
     /// Ajoute un fragment. Renvoie le paquet d'origine encodé quand il est complet.
@@ -109,7 +118,8 @@ final class FragmentAssembler {
         purge(now: now)
         let key = packet.senderID.hexEncodedString() + "-" + id.hexEncodedString()
         var assembly = assemblies[key] ?? Assembly(total: total, originalType: originalType,
-                                                   chunks: [:], bytes: 0, started: now)
+                                                   chunks: [:], bytes: 0, started: now, lastFragmentAt: now)
+        assembly.lastFragmentAt = now
         if assemblies[key] == nil && assemblies.count >= maxAssemblies { return nil }
         guard assembly.total == total, assembly.originalType == originalType else { return nil }
         if assembly.chunks[index] == nil {
@@ -134,7 +144,10 @@ final class FragmentAssembler {
     }
 
     private func purge(now: Date) {
-        assemblies = assemblies.filter { now.timeIntervalSince($0.value.started) <= maxAge }
+        assemblies = assemblies.filter {
+            now.timeIntervalSince($0.value.lastFragmentAt) <= maxAge
+                && now.timeIntervalSince($0.value.started) <= hardMaxAge
+        }
     }
 
     var pendingCount: Int { assemblies.count }

@@ -68,8 +68,11 @@ extension MeshEngine {
     func handlePublicFile(_ packet: BitchatPacket) -> Bool {
         let isBroadcast = packet.recipientID.map { $0.allSatisfy { $0 == 0xFF } } ?? true
         let sender = PeerID(hexData: packet.senderID)
-        guard isBroadcast,
-              let peer = knownPeers.first(where: { $0.peerID == sender }),
+        if !isBroadcast {
+            if packet.recipientID == identity.peerIDData { handleSignedDirectFile(packet, from: sender) }
+            return false  // fichier dirigé : jamais gardé pour le rattrapage public
+        }
+        guard let peer = knownPeers.first(where: { $0.peerID == sender }),
               verify(packet, signingKey: peer.signingPublicKey),
               let file = BitchatFilePacket.decode(packet.payload) else { return false }
         delegate?.meshEngine(self, didProduce: .file(MeshFile(
@@ -78,6 +81,23 @@ extension MeshEngine {
             content: file.content, timestamp: Date(timeIntervalSince1970: TimeInterval(packet.timestamp) / 1000),
             isOwn: false, privatePeer: nil)))
         return true
+    }
+
+    /// Fichier privé « hérité » de bitchat : FILE_TRANSFER dirigé vers nous,
+    /// signé mais pas chiffré (l'officiel l'envoie ainsi, après accord de son
+    /// utilisateur, quand il n'a pas pu confirmer le chiffrement des médias).
+    private func handleSignedDirectFile(_ packet: BitchatPacket, from sender: PeerID) {
+        guard let peer = knownPeers.first(where: { $0.peerID == sender }),
+              verify(packet, signingKey: peer.signingPublicKey),
+              let file = BitchatFilePacket.decode(packet.payload) else {
+            MeshDiagnostics.shared.log("  ✗ fichier privé (non chiffré) rejeté : pair inconnu ou signature invalide")
+            return
+        }
+        delegate?.meshEngine(self, didProduce: .file(MeshFile(
+            id: Self.messageID(for: packet), senderID: sender, senderNickname: peer.nickname,
+            fileName: Self.safeFileName(file.fileName), mimeType: file.mimeType ?? "application/octet-stream",
+            content: file.content, timestamp: Date(timeIntervalSince1970: TimeInterval(packet.timestamp) / 1000),
+            isOwn: false, privatePeer: sender)))
     }
 
     func handlePrivateFile(_ data: Data, from sender: PeerID, timestamp: UInt64) {

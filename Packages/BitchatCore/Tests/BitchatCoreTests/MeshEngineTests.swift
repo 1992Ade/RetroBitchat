@@ -377,6 +377,45 @@ struct MeshEngineTests {
         #expect(got.first?.senderNickname == "A")
     }
 
+    @Test func slowFragmentsStillReassemble() throws {
+        // Une photo qui met 3 min à passer : un fragment toutes les 20 s.
+        let id = MeshIdentity(nickname: "x")
+        let packet = try #require(id.sign(BitchatPacket(type: MessageType.fileTransfer.rawValue,
+                                                       senderID: id.peerIDData, recipientID: nil, timestamp: 1,
+                                                       payload: CCRandom.bytes(900), signature: nil, ttl: 7)))
+        let whole = try #require(packet.toBinaryData(padding: false))
+        let fragments = MeshFraming.fragmentPackets(for: packet, encoded: whole, chunkSize: 100)
+        let assembler = FragmentAssembler()
+        var t = Date()
+        var result: Data?
+        for f in fragments {
+            result = assembler.add(f, now: t) ?? result
+            t = t.addingTimeInterval(20)
+        }
+        #expect(result == whole)
+        // Mais un assemblage abandonné (plus de 30 s sans fragment) est purgé.
+        let other = MeshFraming.fragmentPackets(for: packet, encoded: whole, chunkSize: 100)
+        _ = assembler.add(other[0], now: t)
+        _ = assembler.add(other[1], now: t.addingTimeInterval(31))
+        #expect(assembler.add(other[2], now: t.addingTimeInterval(31)) == nil)
+    }
+
+    @Test func signedDirectFileFromKnownPeerIsDeliveredPrivately() throws {
+        let net = SimNetwork(linkLimit: 512)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        let body = try #require(BitchatFilePacket(fileName: "p.jpg", fileSize: 3, mimeType: "image/jpeg",
+                                                 content: Data([1, 2, 3])).encode())
+        let packet = try #require(a.engine.identity.sign(BitchatPacket(
+            type: MessageType.fileTransfer.rawValue, senderID: a.engine.identity.peerIDData,
+            recipientID: b.engine.identity.peerIDData, timestamp: UInt64(Date().timeIntervalSince1970 * 1000),
+            payload: body, signature: nil, ttl: 7)))
+        b.engine.receive(try #require(packet.toBinaryData()), from: "A")
+        let got = b.events.compactMap { e -> MeshFile? in if case .file(let f) = e { return f } else { return nil } }
+        #expect(got.count == 1 && got.first?.privatePeer == a.engine.identity.peerID && got.first?.isImage == true)
+    }
+
     @Test func ed25519MatchesRFC8032() throws {
         // RFC 8032 §7.1, test 1 (message vide)
         let key = try Ed25519PrivateKey(rawRepresentation: Data(hexString: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")!)
