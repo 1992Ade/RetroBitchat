@@ -75,6 +75,11 @@ final class BLETransport: NSObject {
     /// (avec les doublons de scan, un même téléphone est vu plusieurs fois par seconde).
     private var seenPeripherals: Set<UUID> = []
     private var lastConnectAttempt: [UUID: Date] = [:]
+    /// Appareils qui correspondent au scan sans être bitchat (collision du
+    /// « overflow area » d'Apple : une autre app en arrière-plan), ignorés un temps.
+    private var nonBitchatUntil: [UUID: Date] = [:]
+    private var serviceDiscoveryRetries: [UUID: Int] = [:]
+    private var fullServiceDiscoveryTried: Set<UUID> = []
 
     // Liens où l'on est périphérique : centraux abonnés.
     private var subscribed: [UUID: CBCentral] = [:]
@@ -331,6 +336,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         if seenPeripherals.insert(id).inserted {
             MeshDiagnostics.shared.log("◎ appareil bitchat repéré (signal \(RSSI.intValue) dBm)")
         }
+        if let until = nonBitchatUntil[id], until > Date() { return }
         guard outgoing[id] == nil, !connecting.contains(id),
               outgoing.count + connecting.count < tuning.maxOutgoingLinks,
               RSSI.intValue > -95, RSSI.intValue != 127 else { return }
@@ -340,10 +346,10 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         outgoing[id] = OutgoingLink(peripheral: peripheral)
         peripheral.delegate = self
         central.connect(peripheral, options: nil)
-        // Abandon si la connexion n'aboutit pas.
-        queue.asyncAfter(deadline: .now() + 10) { [weak self] in
+        // Abandon si la connexion n'aboutit pas (marge pour les nouveaux essais de découverte).
+        queue.asyncAfter(deadline: .now() + 15) { [weak self] in
             guard let self = self, self.connecting.contains(id) else { return }
-            MeshDiagnostics.shared.log("✗ connexion sortante abandonnée : pas de réponse en 10 s")
+            MeshDiagnostics.shared.log("✗ connexion sortante abandonnée : pas abouti en 15 s")
             self.connecting.remove(id)
             self.outgoing[id] = nil
             central.cancelPeripheralConnection(peripheral)
@@ -371,11 +377,40 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
-            MeshDiagnostics.shared.log("✗ lien sortant : service bitchat introuvable\(error.map { " (\($0.localizedDescription))" } ?? "")")
+        let id = peripheral.identifier
+        if let error = error {
+            // Comme l'officiel : nouvel essai après 0,5, 1 puis 2 s.
+            let attempt = serviceDiscoveryRetries[id, default: 0] + 1
+            if attempt <= 3 {
+                serviceDiscoveryRetries[id] = attempt
+                MeshDiagnostics.shared.log("⚠ lien sortant : découverte du service en erreur (\(error.localizedDescription)), essai \(attempt + 1)/4")
+                queue.asyncAfter(deadline: .now() + 0.5 * pow(2, Double(attempt - 1))) {
+                    guard peripheral.state == .connected else { return }
+                    peripheral.discoverServices([Self.serviceUUID])
+                }
+                return
+            }
+            serviceDiscoveryRetries[id] = nil
+            MeshDiagnostics.shared.log("✗ lien sortant : découverte du service impossible (\(error.localizedDescription))")
             central.cancelPeripheralConnection(peripheral)
             return
         }
+        serviceDiscoveryRetries[id] = nil
+        guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+            let found = (peripheral.services ?? []).map { $0.uuid.uuidString.prefix(8) }.joined(separator: ", ")
+            if fullServiceDiscoveryTried.insert(id).inserted {
+                // Le cache GATT d'un vieil iOS peut répondre à côté : liste complète une fois.
+                MeshDiagnostics.shared.log("⚠ lien sortant : service bitchat absent (vus : \(found.isEmpty ? "aucun" : found)), recherche complète")
+                peripheral.discoverServices(nil)
+                return
+            }
+            fullServiceDiscoveryTried.remove(id)
+            nonBitchatUntil[id] = Date().addingTimeInterval(120)
+            MeshDiagnostics.shared.log("✗ appareil sans service bitchat (vus : \(found.isEmpty ? "aucun" : found)) : ignoré 2 min")
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+        fullServiceDiscoveryTried.remove(id)
         peripheral.discoverCharacteristics([Self.characteristicUUID], for: service)
     }
 
