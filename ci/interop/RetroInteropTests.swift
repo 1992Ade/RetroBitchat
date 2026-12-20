@@ -65,6 +65,9 @@ struct RetroInteropTests {
         let retroSide: RetroSide
         let linkLimit: Int
         var ingested = 0
+        /// Comme sur le téléphone : l'officiel est central et reçoit nos
+        /// notifications à travers cet assembleur de flux.
+        var assembler = NotificationStreamAssembler()
 
         /// L'officiel tel que RetroBitchat le connaît (par son annonce).
         var officialID: BitchatCore.PeerID? {
@@ -77,13 +80,19 @@ struct RetroInteropTests {
                 var moved = false
                 for packet in retroSide.drain() {
                     moved = true
-                    for frame in BitchatCore.MeshFraming.frames(for: packet, linkLimit: linkLimit) {
-                        guard let decoded = BitFoundation.BinaryProtocol.decode(frame) else {
-                            print("‼️ l'officiel ne sait pas décoder une trame RetroBitchat (\(frame.count) o, type \(packet.type))")
-                            continue
+                    for notification in BitchatCore.MeshFraming.frames(for: packet, linkLimit: linkLimit) {
+                        let result = assembler.append(notification)
+                        if result.reset || !result.droppedPrefixes.isEmpty {
+                            print("‼️ assembleur de l'officiel : reset=\(result.reset) octets jetés=\(result.droppedPrefixes.count) (type \(packet.type))")
                         }
-                        ingested += 1
-                        official._test_ingestFrame(decoded, link: .central("RETRO-LINK"))
+                        for frame in result.frames {
+                            guard let decoded = BitFoundation.BinaryProtocol.decode(frame) else {
+                                print("‼️ l'officiel ne sait pas décoder une trame RetroBitchat (\(frame.count) o, type \(packet.type))")
+                                continue
+                            }
+                            ingested += 1
+                            official._test_ingestFrame(decoded, link: .central("RETRO-LINK"))
+                        }
                     }
                 }
                 official._test_fenceEngine()
