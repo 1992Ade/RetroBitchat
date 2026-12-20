@@ -87,6 +87,17 @@ final class BLETransport: NSObject {
 
     // Liens où l'on est périphérique : centraux abonnés.
     private var subscribed: [UUID: CBCentral] = [:]
+    /// Dernière trame reçue par lien, et pair rattaché au lien (annonce directe
+    /// reçue dessus). Sert à n'envoyer qu'une fois par pair, sur son lien vivant.
+    private var lastRx: [MeshLinkID: Date] = [:]
+    private var linkPeer: [MeshLinkID: Data] = [:]
+    /// Centraux dont la file de notifications n'avance plus : écartés un temps.
+    private var mutedUntil: [UUID: Date] = [:]
+    private var backlogProgressAt = Date()
+    private var watchdogArmed = false
+    /// Scan suspendu pendant un envoi en plusieurs morceaux, comme l'officiel.
+    private var scanPausedUntil: Date?
+    private var scanPauseStartedAt: Date?
     private var notifyBacklog: [(data: Data, central: CBCentral)] = []
     /// Diagnostic : trames notifiées depuis le début d'un envoi en rafale.
     private var burstSent = 0, burstDropped = 0, burstPeakBacklog = 0
@@ -121,21 +132,125 @@ final class BLETransport: NSObject {
 
     /// Envoie `packet` sur tous les liens sauf `excluding`. À appeler sur `queue`.
     func broadcast(_ packet: BitchatPacket, excluding: MeshLinkID?) {
+        let chosen = activeLinks(excluding: excluding)
         for (id, link) in outgoing {
             let linkID = Self.outgoingLinkID(id)
-            guard linkID != excluding, let characteristic = link.characteristic else { continue }
+            guard chosen.contains(linkID), let characteristic = link.characteristic else { continue }
             let limit = link.peripheral.maximumWriteValueLength(for: .withoutResponse)
             let frames = MeshFraming.frames(for: packet, linkLimit: limit)
             if frames.count > 20 {
                 MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien sortant (max \(limit) o)")
             }
             warnIfAnnounceFragmented(packet, frames: frames.count, limit: limit)
+            pauseScanForTrain(frames: frames.count)
             schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
                 self?.write(frame, to: id, characteristic: characteristic)
             }
         }
-        for (id, central) in subscribed where Self.incomingLinkID(id) != excluding {
+        for (id, central) in subscribed where chosen.contains(Self.incomingLinkID(id)) {
             notify(packet, to: central)
+        }
+    }
+
+    /// Liens à utiliser : un seul par pair rattaché (celui qui a reçu le plus
+    /// récemment), plus les liens pas encore rattachés. Avant, tout partait sur
+    /// chaque lien : deux connexions vers l'officiel = chaque photo envoyée deux
+    /// fois, dont une sur un lien mort qui bloquait toute la file (journal du
+    /// 20/12 : 326 trames coincées, annonces comprises). L'officiel envoie, lui,
+    /// ses fichiers privés sur un seul lien.
+    private func activeLinks(excluding: MeshLinkID?) -> Set<MeshLinkID> {
+        let now = Date()
+        var all = outgoing.compactMap { $0.value.characteristic != nil ? Self.outgoingLinkID($0.key) : nil }
+        all += subscribed.keys.filter { (mutedUntil[$0] ?? .distantPast) <= now }.map(Self.incomingLinkID)
+        let excludedPeer = excluding.flatMap { linkPeer[$0] }
+        var chosen = Set<MeshLinkID>()
+        var best: [Data: MeshLinkID] = [:]
+        for link in all where link != excluding {
+            guard let peer = linkPeer[link] else { chosen.insert(link); continue }
+            if peer == excludedPeer { continue }
+            if let current = best[peer], (lastRx[current] ?? .distantPast) >= (lastRx[link] ?? .distantPast) { continue }
+            best[peer] = link
+        }
+        chosen.formUnion(best.values)
+        return chosen
+    }
+
+    /// Note la réception et rattache le lien à l'expéditeur d'une annonce
+    /// directe (ttl 7 : elle n'a pas été relayée).
+    private func noteReceived(_ data: Data, on link: MeshLinkID) {
+        lastRx[link] = Date()
+        let base = data.startIndex
+        guard data.count >= 24, data[base + 1] == MessageType.announce.rawValue, data[base + 2] == 7 else { return }
+        let version = data[base]
+        guard version == 1 || version == 2 else { return }
+        let offset = version == 2 ? 16 : 14
+        guard data.count >= offset + 8 else { return }
+        let sender = Data(data[(base + offset)..<(base + offset + 8)])
+        guard sender != ownSenderID else { return }
+        if linkPeer[link] != sender { linkPeer[link] = sender }
+    }
+
+    // MARK: Pause du scan pendant les envois longs (comme l'officiel)
+
+    /// L'officiel arrête de scanner dès qu'un envoi dépasse 4 morceaux : sur un
+    /// vieil iPhone, le scan (surtout avec doublons) et les tentatives de
+    /// connexion prennent le temps radio dont les notifications ont besoin.
+    private func pauseScanForTrain(frames: Int) {
+        guard frames > 4, let central = central, central.state == .poweredOn else { return }
+        let until = Date().addingTimeInterval(min(30, max(3, Double(frames) * 0.15)))
+        if scanPausedUntil == nil {
+            central.stopScan()
+            scanPauseStartedAt = Date()
+            // Les connexions sortantes en attente occupent aussi la radio.
+            for id in connecting {
+                if let peripheral = outgoing[id]?.peripheral { central.cancelPeripheralConnection(peripheral) }
+                outgoing[id] = nil
+            }
+            connecting.removeAll()
+            MeshDiagnostics.shared.log("  ⏸ scan en pause pendant l'envoi (\(frames) morceaux)")
+            queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.resumeScanIfDue() }
+        }
+        if (scanPausedUntil ?? .distantPast) < until { scanPausedUntil = until }
+    }
+
+    private func resumeScanIfDue() {
+        guard let until = scanPausedUntil else { return }
+        let busy = !notifyBacklog.isEmpty || outgoing.values.contains { !$0.pending.isEmpty }
+        let started = scanPauseStartedAt ?? Date()
+        if Date() < until || (busy && Date().timeIntervalSince(started) < 60) {
+            queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.resumeScanIfDue() }
+            return
+        }
+        scanPausedUntil = nil
+        scanPauseStartedAt = nil
+        MeshDiagnostics.shared.log("  ▶ scan repris")
+        restartScanCycle()
+    }
+
+    // MARK: Surveillance de la file de notifications
+
+    /// iOS oublie parfois de rappeler `peripheralManagerIsReady`, et un central
+    /// mort (connexion pas encore expirée) bloque toute la file, qui est
+    /// commune. Toutes les 2 s : on relance ; sans progrès depuis 8 s, on écarte
+    /// le central en tête pendant 30 s.
+    private func armNotifyWatchdog() {
+        guard !watchdogArmed else { return }
+        watchdogArmed = true
+        queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self = self else { return }
+            self.watchdogArmed = false
+            guard !self.notifyBacklog.isEmpty else { return }
+            self.flushNotifyBacklog()
+            if let stuck = self.notifyBacklog.first?.central,
+               Date().timeIntervalSince(self.backlogProgressAt) > 8 {
+                let before = self.notifyBacklog.count
+                self.notifyBacklog.removeAll { $0.central.identifier == stuck.identifier }
+                self.mutedUntil[stuck.identifier] = Date().addingTimeInterval(30)
+                MeshDiagnostics.shared.log("✗ lien entrant bloqué depuis 8 s : écarté 30 s (\(before - self.notifyBacklog.count) trames abandonnées)")
+                self.backlogProgressAt = Date()
+                self.flushNotifyBacklog()
+            }
+            if !self.notifyBacklog.isEmpty { self.armNotifyWatchdog() }
         }
     }
 
@@ -154,16 +269,20 @@ final class BLETransport: NSObject {
             MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien entrant (max \(central.maximumUpdateValueLength) o)")
         }
         warnIfAnnounceFragmented(packet, frames: frames.count, limit: central.maximumUpdateValueLength)
+        pauseScanForTrain(frames: frames.count)
         if frames.count > 20 { burstSent = 0; burstDropped = 0; burstPeakBacklog = 0 }
         schedule(frames, spacingMs: MeshFraming.fragmentSpacingMs(for: packet)) { [weak self] frame in
             guard let self = self, let characteristic = self.localCharacteristic,
-                  self.subscribed[central.identifier] != nil else {
+                  self.subscribed[central.identifier] != nil,
+                  (self.mutedUntil[central.identifier] ?? .distantPast) <= Date() else {
                 self?.burstDropped += 1
                 return
             }
             if !self.notifyBacklog.isEmpty
                 || !self.peripheralManager.updateValue(frame, for: characteristic, onSubscribedCentrals: [central]) {
+                if self.notifyBacklog.isEmpty { self.backlogProgressAt = Date() }
                 self.notifyBacklog.append((frame, central))
+                self.armNotifyWatchdog()
                 self.burstPeakBacklog = max(self.burstPeakBacklog, self.notifyBacklog.count)
             } else {
                 self.burstSent += 1
@@ -252,6 +371,7 @@ final class BLETransport: NSObject {
             guard peripheralManager.updateValue(next.data, for: characteristic,
                                                 onSubscribedCentrals: [next.central]) else { return }
             notifyBacklog.removeFirst()
+            backlogProgressAt = Date()
             burstSent += 1
         }
         if hadBacklog && burstPeakBacklog > 0 {
@@ -315,6 +435,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     private func scanPhase(on: Bool, generation: Int) {
         guard generation == scanCycleGeneration, let central = central, central.state == .poweredOn else { return }
+        if on, scanPausedUntil != nil { return }   // reprise par resumeScanIfDue
         if on {
             // Doublons autorisés au premier plan, comme l'officiel. Sans eux,
             // iOS ne signale chaque téléphone qu'une fois par scan : après la
@@ -382,6 +503,8 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         MeshDiagnostics.shared.log("⇄ lien sortant fermé\(error.map { " (\($0.localizedDescription))" } ?? "")")
         connecting.remove(peripheral.identifier)
         outgoing[peripheral.identifier] = nil
+        let link = Self.outgoingLinkID(peripheral.identifier)
+        lastRx[link] = nil; linkPeer[link] = nil
         delegate?.transportStateDidChange(self)
         // En arrière-plan, iOS ne signale pas deux fois le même téléphone dans
         // un scan : on le relance pour pouvoir se reconnecter.
@@ -445,7 +568,9 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
-        delegate?.transport(self, didReceive: data, from: Self.outgoingLinkID(peripheral.identifier))
+        let link = Self.outgoingLinkID(peripheral.identifier)
+        noteReceived(data, on: link)
+        delegate?.transport(self, didReceive: data, from: link)
     }
 
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
@@ -499,14 +624,19 @@ extension BLETransport: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didUnsubscribeFrom characteristic: CBCharacteristic) {
         subscribed[central.identifier] = nil
+        mutedUntil[central.identifier] = nil
+        let link = Self.incomingLinkID(central.identifier)
+        lastRx[link] = nil; linkPeer[link] = nil
+        MeshDiagnostics.shared.log("⇄ lien entrant fermé")
         delegate?.transportStateDidChange(self)
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         for request in requests {
             if let data = request.value, !data.isEmpty {
-                delegate?.transport(self, didReceive: data,
-                                    from: Self.incomingLinkID(request.central.identifier))
+                let link = Self.incomingLinkID(request.central.identifier)
+                noteReceived(data, on: link)
+                delegate?.transport(self, didReceive: data, from: link)
             }
         }
         if let first = requests.first {
