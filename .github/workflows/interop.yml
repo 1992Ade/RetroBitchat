@@ -1,0 +1,53 @@
+name: Interop avec l'officiel
+
+# Fait passer de vrais envois RetroBitchat dans la vraie chaîne de réception
+# de bitchat officiel (son code et son banc de test), et imprime son journal
+# interne : on voit où un fichier est accepté ou rejeté, sans téléphone.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Packages/BitchatCore/Sources/**'
+      - 'ci/interop/**'
+      - '.github/workflows/interop.yml'
+
+jobs:
+  interop:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Code de l'officiel
+        run: |
+          git clone --depth 1 https://github.com/permissionlesstech/bitchat official
+          git -C official log -1 --format='officiel : %h %ad %s'
+
+      - name: Banc (BitchatCore sans Nostr + test)
+        run: |
+          cp -R Packages/BitchatCore official-retro
+          rm -rf official-retro/Sources/BitchatCore/Nostr official-retro/Sources/CLibSecp256k1 official-retro/Tests
+          python3 ci/interop/patch.py .
+
+      - name: Compilation
+        working-directory: official
+        run: |
+          set -o pipefail
+          swift build --build-tests 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | grep -v "^warning" | tail -60
+
+      - name: Envois RetroBitchat → officiel
+        working-directory: official
+        env:
+          BITCHAT_LOG_LEVEL: debug
+        run: |
+          set -o pipefail
+          swift test --skip-build --filter RetroInteropTests 2>&1 | tee ../interop.log
+
+      - name: Journal
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-log
+          path: interop.log
