@@ -47,12 +47,12 @@ struct RetroInteropTests {
 
     final class Capture: TransportEventDelegate, @unchecked Sendable {
         private let lock = NSLock()
-        private var messages: [BitchatMessage] = []
+        private var messages: [BitFoundation.BitchatMessage] = []
         @MainActor func didReceiveTransportEvent(_ event: TransportEvent) {
             guard case .messageReceived(let message) = event else { return }
             lock.lock(); messages.append(message); lock.unlock()
         }
-        func snapshot() -> [BitchatMessage] { lock.lock(); defer { lock.unlock() }; return messages }
+        func snapshot() -> [BitFoundation.BitchatMessage] { lock.lock(); defer { lock.unlock() }; return messages }
     }
 
     // MARK: Banc
