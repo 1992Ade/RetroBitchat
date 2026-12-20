@@ -34,8 +34,11 @@ jobs:
       - name: Compilation
         working-directory: official
         run: |
-          set -o pipefail
-          swift build --build-tests 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | grep -v "^warning" | tail -60
+          if ! swift build --build-tests > ../build.log 2>&1; then
+            grep -E "error:" ../build.log | grep -v "Swift 6 language mode" | sort -u | head -80
+            exit 1
+          fi
+          tail -3 ../build.log
 
       - name: Envois RetroBitchat → officiel
         working-directory: official
@@ -50,4 +53,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: interop-log
-          path: interop.log
+          path: |
+            interop.log
+            build.log
