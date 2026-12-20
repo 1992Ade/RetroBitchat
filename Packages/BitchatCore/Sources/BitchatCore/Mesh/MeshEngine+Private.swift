@@ -149,7 +149,7 @@ extension MeshEngine {
         guard let ciphertext = try? session.encrypt(payload) else { return false }
         let isFile = payload.first == NoisePayloadType.privateFile.rawValue
         if isFile {
-            MeshDiagnostics.shared.log("→ fichier privé chiffré vers \(peerID.id.prefix(8)) (\(ciphertext.count) o, v2)")
+            MeshDiagnostics.shared.log("→ fichier privé chiffré vers \(peerID.id.prefix(8)) (\(ciphertext.count) o, v\(ciphertext.count > 60_000 ? 2 : 1))")
         }
         sendDirected(type: .noiseEncrypted, payload: ciphertext, to: peerID, now: now, isPrivateFilePayload: isFile)
         return true
@@ -165,8 +165,11 @@ extension MeshEngine {
             payload: payload,
             signature: nil,
             ttl: RelayPolicy.maxTTL,
-            // Comme bitchat : fichiers privés toujours en v2, le reste en v1 (sauf > 60 Ko).
-            version: (payload.count > 60_000 || isPrivateFilePayload) ? 2 : 1)
+            // v1 tant que la longueur tient sur 2 octets, fichiers privés compris :
+            // c'est ainsi que partaient les vocaux quand l'officiel les recevait
+            // (avant le 19/12 8h). Depuis le passage en v2, plus rien n'arrive
+            // chez lui. v2 seulement au-delà de 60 Ko.
+            version: payload.count > 60_000 ? 2 : 1)
         markSeen(Self.messageID(for: packet), now: now)
         delegate?.meshEngine(self, broadcast: packet, excluding: nil, delayMs: 0)
     }
