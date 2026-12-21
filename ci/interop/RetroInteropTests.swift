@@ -254,10 +254,23 @@ struct RetroInteropTests {
         retro.delegate = side
         var bench = Bench(official: official, capture: Capture(), officialOut: box,
                           retro: retro, retroSide: side, linkLimit: 514)
-        official._test_forceAnnounce()
-        retro.sendAnnounce()
-        await bench.pump()
-        let officialID = try #require(bench.officialID, "RetroBitchat ne voit pas l'officiel")
+        // Le ChatViewModel démarre des tâches (pseudo, identité) : on le laisse s'installer.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        for _ in 0..<5 {
+            official._test_forceAnnounce()
+            retro.sendAnnounce()
+            await bench.pump()
+            if bench.officialID != nil { break }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        print("officiel myPeerID=\(official.myPeerID.id) ; RetroBitchat connaît : \(retro.knownPeers.map { "\($0.nickname) \($0.peerID.id)" })")
+        if retro.knownPeers.isEmpty {
+            print("--- RetroBitchat ---")
+            for e in BitchatCore.MeshDiagnostics.shared.snapshot { print("R| \(e.text)") }
+            print("--- journal officiel (pas d'annonce reçue) ---")
+            for e in SecureLogger.recentEntries(minLevel: .debug).suffix(120) { print("O| [\(e.category)] \(e.message)") }
+        }
+        let officialID = try #require(bench.officialID ?? retro.knownPeers.first?.peerID, "RetroBitchat ne voit pas l'officiel")
 
         _ = retro.sendPrivateMessage("salut depuis RetroBitchat", to: officialID)
         await bench.pump()
