@@ -72,6 +72,9 @@ struct RetroInteropTests {
         /// Comme sur le téléphone : l'officiel est central et reçoit nos
         /// notifications à travers cet assembleur de flux.
         var assembler = NotificationStreamAssembler()
+        /// Rythme du téléphone : nombre de trames par tranche de 330 ms
+        /// (journal du 21/12 : 53 morceaux en ~17 s). 0 = tout d'un coup.
+        var framesPerTick = 0
 
         /// L'officiel tel que RetroBitchat le connaît (par son annonce).
         var officialID: BitchatCore.PeerID? {
@@ -96,6 +99,14 @@ struct RetroInteropTests {
                             }
                             ingested += 1
                             official._test_ingestFrame(decoded, link: RetroInteropTests.retroLink)
+                            if framesPerTick > 0, ingested % framesPerTick == 0 {
+                                // Pendant ce temps l'officiel vit : minuteries, annonces, sync.
+                                try? await Task.sleep(nanoseconds: 330_000_000)
+                                official._test_fenceEngine()
+                                for reply in officialOut.drain() {
+                                    if let data = reply.toBinaryData(padding: false) { retro.receive(data, from: "p-OFFICIAL") }
+                                }
+                            }
                         }
                     }
                 }
@@ -147,7 +158,7 @@ struct RetroInteropTests {
 
     // MARK: Contenus réalistes
 
-    static func jpeg() -> Data {
+    static func jpeg(noise: Bool = false) -> Data {
         let w = 448, h = 336
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(),
@@ -155,6 +166,14 @@ struct RetroInteropTests {
         for y in stride(from: 0, to: h, by: 8) {
             ctx.setFillColor(red: CGFloat(y) / CGFloat(h), green: 0.4, blue: 0.7, alpha: 1)
             ctx.fill(CGRect(x: 0, y: y, width: w, height: 8))
+        }
+        if noise {
+            var rng = SystemRandomNumberGenerator()
+            for _ in 0..<6000 {
+                ctx.setFillColor(red: .random(in: 0...1, using: &rng), green: .random(in: 0...1, using: &rng),
+                                 blue: .random(in: 0...1, using: &rng), alpha: 1)
+                ctx.fill(CGRect(x: Int.random(in: 0..<w), y: Int.random(in: 0..<h), width: 3, height: 3))
+            }
         }
         let out = NSMutableData()
         let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)!
@@ -310,6 +329,46 @@ struct RetroInteropTests {
         #expect(all.contains { $0.content.contains("salut depuis RetroBitchat") }, "texte absent de la conversation")
         #expect(all.contains { $0.content.contains("img_") }, "photo absente de la conversation")
         #expect(all.contains { $0.content.contains("voice_") }, "vocal absent de la conversation")
+    }
+
+    /// Même chose au rythme réel du téléphone (3 trames/s, ~20 s par fichier).
+    @Test
+    func privateMediaAtPhonePace() async throws {
+        BitchatCore.MeshDiagnostics.shared.clear()
+        var bench = await Self.makeBench(linkLimit: 514)
+        let officialID = try #require(bench.officialID, "RetroBitchat ne voit pas l'officiel")
+        let capture = bench.capture
+        _ = bench.retro.sendPrivateMessage("salut", to: officialID)
+        await bench.pump()
+        bench.framesPerTick = 1
+        // Photo de taille réelle (~25-50 Ko) : bruit pour que le JPEG ne se compresse pas.
+        let photo = Self.jpeg(noise: true)
+        _ = bench.retro.sendPrivateFile(photo, fileName: "img_\(UUID().uuidString).jpg", mimeType: "image/jpeg", to: officialID)
+        await bench.pump()
+        let voice = try Self.m4a(seconds: 12)
+        _ = bench.retro.sendPrivateFile(voice, fileName: "voice_\(UUID().uuidString).m4a", mimeType: "audio/mp4", to: officialID)
+        await bench.pump()
+        bench.framesPerTick = 0
+        for _ in 0..<5 { await bench.pump(); try? await Task.sleep(nanoseconds: 300_000_000) }
+        Self.dumpLogs("PRIVÉ AU RYTHME DU TÉLÉPHONE (photo \(photo.count) o, vocal \(voice.count) o)", bench: bench)
+        let delivered = capture.snapshot()
+        #expect(delivered.contains { $0.isPrivate && $0.content.contains("img_") }, "photo privée non livrée au rythme réel")
+        #expect(delivered.contains { $0.isPrivate && $0.content.contains("voice_") }, "vocal privé non livré au rythme réel")
+    }
+
+    @Test
+    func publicPhotoAtPhonePace() async throws {
+        BitchatCore.MeshDiagnostics.shared.clear()
+        var bench = await Self.makeBench(linkLimit: 514)
+        let capture = bench.capture
+        bench.framesPerTick = 1
+        let photo = Self.jpeg(noise: true)
+        _ = bench.retro.sendPublicFile(photo, fileName: "img_\(UUID().uuidString).jpg", mimeType: "image/jpeg")
+        await bench.pump()
+        bench.framesPerTick = 0
+        for _ in 0..<5 { await bench.pump(); try? await Task.sleep(nanoseconds: 300_000_000) }
+        Self.dumpLogs("PUBLIC AU RYTHME DU TÉLÉPHONE (photo \(photo.count) o)", bench: bench)
+        #expect(capture.snapshot().contains { !$0.isPrivate && $0.content.contains("img_") }, "photo publique non livrée au rythme réel")
     }
 
     @Test(arguments: [514, 182])
