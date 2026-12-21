@@ -57,6 +57,10 @@ struct RetroInteropTests {
 
     // MARK: Banc
 
+    /// Sur le téléphone, l'officiel est central et RetroBitchat lui envoie des
+    /// notifications : l'officiel les reçoit sur un lien `.peripheral(uuid)`.
+    static let retroLink: BLEIngressLinkID = .peripheral(UUID().uuidString)
+
     struct Bench {
         let official: BLEService
         let capture: Capture
@@ -91,7 +95,7 @@ struct RetroInteropTests {
                                 continue
                             }
                             ingested += 1
-                            official._test_ingestFrame(decoded, link: .central("RETRO-LINK"))
+                            official._test_ingestFrame(decoded, link: RetroInteropTests.retroLink)
                         }
                     }
                 }
