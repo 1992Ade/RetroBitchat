@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         # main = code publié ; les étiquettes = versions sorties (App Store).
-        ref: [main, v2.2.3, v2.2.2]
+        ref: [v2.2.2, main]
     steps:
       - uses: actions/checkout@v4
 

@@ -225,6 +225,76 @@ struct RetroInteropTests {
         #expect(delivered.contains { $0.isPrivate && $0.content.contains("voice_") }, "vocal privé non livré")
     }
 
+    /// Comme sur le téléphone : l'interface de l'officiel (ChatViewModel)
+    /// branchée sur son BLEService. Dit si la photo et le vocal arrivent dans
+    /// la conversation, et ce qu'il renvoie comme accusés.
+    @Test @MainActor
+    func privateMediaShowsInOfficialConversation() async throws {
+        BitchatCore.MeshDiagnostics.shared.clear()
+        SecureLogger.minimumLevel = .debug
+        let keychain = MockKeychain()
+        let idBridge = NostrIdentityBridge(keychain: MockKeychainHelper())
+        let identityManager = MockIdentityManager(keychain)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("retro-interop-ui-\(UUID().uuidString)", isDirectory: true)
+        let official = BLEService(keychain: keychain, idBridge: idBridge, identityManager: identityManager,
+                                  initializeBluetoothManagers: false,
+                                  incomingFileStore: BLEIncomingFileStore(baseDirectory: root))
+        let suite = "retro-interop-\(UUID().uuidString)"
+        let storage = UserDefaults(suiteName: suite) ?? .standard
+        defer { storage.removePersistentDomain(forName: suite) }
+        let vm = ChatViewModel(keychain: keychain, idBridge: idBridge, identityManager: identityManager,
+                               transport: official, locationManager: LocationChannelManager(storage: storage),
+                               userDefaults: storage)
+        let box = PacketBox()
+        official._test_onOutboundPacket = { box.record($0) }
+        official.setNickname("officiel")
+        let side = RetroSide()
+        let retro = BitchatCore.MeshEngine(identity: BitchatCore.MeshIdentity(nickname: "retro"))
+        retro.delegate = side
+        var bench = Bench(official: official, capture: Capture(), officialOut: box,
+                          retro: retro, retroSide: side, linkLimit: 514)
+        official._test_forceAnnounce()
+        retro.sendAnnounce()
+        await bench.pump()
+        let officialID = try #require(bench.officialID, "RetroBitchat ne voit pas l'officiel")
+
+        _ = retro.sendPrivateMessage("salut depuis RetroBitchat", to: officialID)
+        await bench.pump()
+        let photo = Self.jpeg()
+        let sentPhoto = retro.sendPrivateFile(photo, fileName: "img_\(UUID().uuidString).jpg",
+                                              mimeType: "image/jpeg", to: officialID)
+        await bench.pump()
+        let voice = try Self.m4a()
+        let sentVoice = retro.sendPrivateFile(voice, fileName: "voice_\(UUID().uuidString).m4a",
+                                              mimeType: "audio/mp4", to: officialID)
+        for _ in 0..<10 { await bench.pump(); try? await Task.sleep(nanoseconds: 200_000_000) }
+
+        print("\n==================== INTERFACE OFFICIELLE ====================")
+        print("RetroBitchat a envoyé : photo id=\(sentPhoto?.id ?? "?") vocal id=\(sentVoice?.id ?? "?")")
+        var all: [BitFoundation.BitchatMessage] = []
+        for (peer, messages) in vm.privateChats {
+            print("conversation \(peer.id) : \(messages.count) message(s)")
+            for m in messages {
+                print("  • id=\(m.id) privé=\(m.isPrivate) de=\(m.senderPeerID?.id ?? "?") : \(m.content)")
+                all.append(m)
+            }
+        }
+        if vm.privateChats.isEmpty { print("aucune conversation privée") }
+        print("--- accusés et réponses vus par RetroBitchat ---")
+        for e in BitchatCore.MeshDiagnostics.shared.snapshot where e.text.contains("accusé") || e.text.contains("chiffré de") {
+            print("R| \(e.text)")
+        }
+        print("--- journal officiel ---")
+        for e in SecureLogger.recentEntries(minLevel: .debug).suffix(300) {
+            print("O| [\(e.level.rawValue)] [\(e.category)] \(e.message)")
+        }
+        print("==================== fin INTERFACE OFFICIELLE ====================\n")
+        #expect(all.contains { $0.content.contains("salut depuis RetroBitchat") }, "texte absent de la conversation")
+        #expect(all.contains { $0.content.contains("img_") }, "photo absente de la conversation")
+        #expect(all.contains { $0.content.contains("voice_") }, "vocal absent de la conversation")
+    }
+
     @Test(arguments: [514, 182])
     func publicPhotoReachesOfficial(linkLimit: Int) async throws {
         BitchatCore.MeshDiagnostics.shared.clear()
