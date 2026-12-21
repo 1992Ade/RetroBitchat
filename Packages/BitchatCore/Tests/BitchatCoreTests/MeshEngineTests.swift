@@ -474,6 +474,17 @@ struct MeshEngineTests {
         }
     }
 
+    @Test func framesNeverExceed512BytesEvenOnA514ByteLink() throws {
+        // iPhone SE ↔ officiel : iOS annonce 514 o, la spécification BLE en permet 512.
+        let id = MeshIdentity(nickname: "a")
+        let packet = BitchatPacket(type: MessageType.noiseEncrypted.rawValue, senderID: id.peerIDData,
+                                   recipientID: Data(repeating: 7, count: 8), timestamp: 1,
+                                   payload: CCRandom.bytes(30_000), signature: nil, ttl: 7)
+        let frames = MeshFraming.frames(for: packet, linkLimit: 514)
+        #expect(frames.count > 1)
+        #expect(frames.allSatisfy { $0.count <= 512 })
+    }
+
     @Test func handshakeRetriesBackOff() throws {
         let net = SimNetwork(linkLimit: 182)
         let a = net.add("A"), b = net.add("B")

@@ -139,7 +139,7 @@ final class BLETransport: NSObject {
             let limit = link.peripheral.maximumWriteValueLength(for: .withoutResponse)
             let frames = MeshFraming.frames(for: packet, linkLimit: limit)
             if frames.count > 20 {
-                MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien sortant (max \(limit) o)")
+                MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien sortant (max \(min(limit, MeshFraming.maxFrameBytes)) o)")
             }
             warnIfAnnounceFragmented(packet, frames: frames.count, limit: limit)
             pauseScanForTrain(frames: frames.count)
@@ -266,7 +266,7 @@ final class BLETransport: NSObject {
     private func notify(_ packet: BitchatPacket, to central: CBCentral) {
         let frames = MeshFraming.frames(for: packet, linkLimit: central.maximumUpdateValueLength)
         if frames.count > 20 {
-            MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien entrant (max \(central.maximumUpdateValueLength) o)")
+            MeshDiagnostics.shared.log("  ⇢ \(frames.count) fragments sur lien entrant (max \(min(central.maximumUpdateValueLength, MeshFraming.maxFrameBytes)) o)")
         }
         warnIfAnnounceFragmented(packet, frames: frames.count, limit: central.maximumUpdateValueLength)
         pauseScanForTrain(frames: frames.count)

@@ -32,7 +32,14 @@ public enum MeshFraming {
     }
 
     /// Trames prêtes à écrire sur un lien qui accepte au plus `linkLimit` octets.
-    public static func frames(for packet: BitchatPacket, linkLimit: Int) -> [Data] {
+    /// Plus grande valeur d'attribut BLE (spécification : 512 o). iOS annonce
+    /// parfois davantage (514 o pour un MTU de 517), mais au-delà la valeur
+    /// arrive tronquée chez le récepteur : toute la reconstitution du fichier
+    /// échoue. L'officiel plafonne aussi à 512 (`bleMaxMTU`).
+    public static let maxFrameBytes = 512
+
+    public static func frames(for packet: BitchatPacket, linkLimit requestedLimit: Int) -> [Data] {
+        let linkLimit = min(requestedLimit, maxFrameBytes)
         guard let whole = packet.toBinaryData(padding: padsFrame(packet.type)) else { return [] }
         if whole.count <= linkLimit { return [whole] }
         // Poignée de main : sa taille est fixée par Noise (32, 96, 64 o), le
