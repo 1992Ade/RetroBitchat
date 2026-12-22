@@ -68,8 +68,10 @@ jobs:
         with:
           name: RetroBitchat-ipa
           path: ${{ steps.pkg.outputs.file }}
+      # Runs on main only (push or "Run workflow"). The tag is created at the
+      # built commit: GitHub refuses it (403) if main has newer workflow changes.
       - name: Replace main Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
