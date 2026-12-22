@@ -24,7 +24,7 @@ One `.ipa` for every device, in [Releases](../../releases):
 - Public chat with nearby devices, automatic relaying up to 7 hops.
 - Signed announcements and messages (Ed25519), identity checkable by fingerprint.
 - End-to-end encrypted private messages (Noise XX), with delivered and read receipts.
-- Receiving photos and voice notes, public or private (encrypted in private).
+- Photos and voice notes, public or private (encrypted in private), **in both directions with the official app**. Photos show as previews in the conversation; voice notes play in the bubble (play/pause, seek, duration).
 - Automatic catch-up of missed messages, photos and voice notes when two phones meet.
 - Hand-carried courier: a private message for someone out of range is handed to neighbours, who deliver it when they meet them. They cannot read it.
 - Keeps running in the background while the app is alive. If iOS closes it, reopen it.
@@ -32,11 +32,13 @@ One `.ipa` for every device, in [Releases](../../releases):
 - Unread count per conversation and on the app icon; swipe left to delete a conversation.
 - Built-in diagnostic log (Settings) to understand problems in the field.
 
-**Compatibility with the official app**: same binary format, same relay, fragmentation and encryption rules, same capability proof for encrypted private media.
+**Compatibility with the official app**: same binary format, same relay, fragmentation and encryption rules, same capability proof for encrypted private media. Checked on real phones against the official bitchat 2.2.2 (App Store): text, photos and voice notes pass both ways, public and private.
 
-## Known issue
-
-- **Sending photos and voice notes to the official app** shows as sent but does not arrive yet. Receiving from the official app works. Under investigation.
+What it took to send files to the official app (useful to anyone writing a client):
+- Bluetooth frames are capped at **512 bytes**, the maximum attribute value. Recent iPhones advertise 514 bytes per write or notification; frames that size never reached the official app.
+- One link per peer for private media, and scanning paused during long fragment trains, as the official app does.
+- Handshake retries back off (8, 16, 32, 60 s) to stay under the official limit of 10 handshake messages per minute per peer.
+- A whole file must cross in under 2 minutes (the official app checks the 120 s timestamp skew on every fragment); voice notes are 16 kbit/s AAC like the official ones.
 
 ## Not implemented
 
@@ -71,7 +73,8 @@ One binary. Each feature turns on depending on the iOS version and hardware. Set
 Automated tests on every build:
 - official bitchat vectors (Noise, wire format, courier);
 - independent vectors for Ed25519, Schnorr (BIP-340), NIP-01 and NIP-44;
-- multi-hop network simulations with 182-byte links (iPhone 5s): relaying, fragments, private messages, catch-up, courier, files.
+- multi-hop network simulations with 182-byte links (iPhone 5s): relaying, fragments, private messages, catch-up, courier, files;
+- **interop bench** (`.github/workflows/interop.yml`): the official bitchat source is cloned at a given tag and its own receive pipeline (stream assembler, fragments, Noise, validation, chat view model) is fed with real RetroBitchat sends: private photo, private voice note, public photo, on 514- and 182-byte links, at full speed and at phone pace (one frame every 330 ms).
 
 CI also checks that the binary targets iOS 12.2 and links no iOS 13+ framework.
 
