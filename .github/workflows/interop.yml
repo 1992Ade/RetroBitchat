@@ -16,7 +16,8 @@ on:
 jobs:
   interop:
     name: officiel ${{ matrix.ref }}
-    runs-on: macos-15-intel
+    # The official code needs the Xcode of the arm64 image (Intel image: compile errors).
+    runs-on: macos-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
