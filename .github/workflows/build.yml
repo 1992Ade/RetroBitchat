@@ -17,7 +17,7 @@ concurrency:
 jobs:
   tests:
     name: Tests BitchatCore
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Xcode 16
@@ -27,7 +27,7 @@ jobs:
 
   ipa:
     name: IPA iOS 12.2+
-    runs-on: macos-15
+    runs-on: macos-15-intel
     needs: tests
     steps:
       - uses: actions/checkout@v4
