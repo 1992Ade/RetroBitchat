@@ -16,7 +16,7 @@ on:
 jobs:
   interop:
     name: officiel ${{ matrix.ref }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     strategy:
       fail-fast: false

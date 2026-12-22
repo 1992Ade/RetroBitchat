@@ -32,12 +32,13 @@ One `.ipa` for every device, in [Releases](../../releases):
 - Unread count per conversation and on the app icon; swipe left to delete a conversation.
 - Built-in diagnostic log (Settings) to understand problems in the field.
 
-**Compatibility with the official app**: same binary format, same relay, fragmentation and encryption rules, same capability proof for encrypted private media. Checked on real phones against the official bitchat 2.2.2 (App Store): text, photos and voice notes pass both ways, public and private.
+**Compatibility with the official app**: same binary format, same relay, fragmentation and encryption rules, same capability proof for encrypted private media. Checked on real phones (iPhone 5s on iOS 12.5.8, iPhone SE on iOS 15.8) against the official bitchat 2.2.2 from the App Store: text, photos and voice notes pass both ways, public and private, with delivery receipts.
 
 What it took to send files to the official app (useful to anyone writing a client):
 - Bluetooth frames are capped at **512 bytes**, the maximum attribute value. Recent iPhones advertise 514 bytes per write or notification; frames that size never reached the official app.
 - One link per peer for private media, and scanning paused during long fragment trains, as the official app does.
 - Handshake retries back off (8, 16, 32, 60 s) to stay under the official limit of 10 handshake messages per minute per peer.
+- A private photo or voice note with no receipt is sent again after 45 s plus 1 s per KB, up to 3 times: the end of a train can be lost when the link closes right after it. The App Store app acknowledges private files with its own UUID instead of the stable `media-…` ID; such an unknown UUID acknowledges the oldest pending file.
 - A whole file must cross in under 2 minutes (the official app checks the 120 s timestamp skew on every fragment); voice notes are 16 kbit/s AAC like the official ones.
 
 ## Not implemented
@@ -93,7 +94,7 @@ xcodegen generate
 swift test --package-path Packages/BitchatCore
 ```
 
-Every push to `main` rebuilds the `.ipa` and replaces it in the current Release.
+Every push to `main` (except README and interop-bench changes) runs the tests, rebuilds the `.ipa` and replaces it in the Release of the current version. The `.ipa` is also copied into the gathered release of [Versions for iOS 12](https://github.com/1992Ade/Versions_for_iOS12_Jailbreak_and_AppSync).
 
 ## License
 

@@ -1,9 +1,15 @@
 name: Build
 
+# Every push to main builds the IPA and replaces the Release of the current
+# version (MARKETING_VERSION in project.yml). README and interop-bench changes
+# do not rebuild.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    paths-ignore:
+      - 'README.md'
+      - 'ci/**'
+      - '.github/workflows/interop.yml'
   pull_request:
   workflow_dispatch:
 
@@ -37,10 +43,10 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
+        # Intel runners ship an old openssl@1.1 link that blocks ldid's openssl@3.
         run: |
           brew unlink openssl@1.1 2>/dev/null || true
           brew install xcodegen ldid || brew link --overwrite openssl@3
-          which xcodegen ldid
       - name: Build app
         run: |
           xcodegen generate
@@ -69,12 +75,7 @@ jobs:
         run: |
           VERSION=$(grep MARKETING_VERSION project.yml | sed -E 's/.*"(.*)"/\1/')
           TAG="v$VERSION"
-          # One Release per version: delete the old one (and old -build tags).
-          for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName'); do
-            case "$t" in "$TAG"|"$TAG"-build.*) gh release delete "$t" --repo "$GITHUB_REPOSITORY" --cleanup-tag -y ;; esac
-          done
-          for t in $(git ls-remote --tags origin | sed 's#.*refs/tags/##' | grep -E "^$TAG(-build\.[0-9]+)?$" || true); do
-            git push origin ":refs/tags/$t" || true
-          done
+          # One Release per version: the new build replaces it.
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag -y 2>/dev/null || true
           gh release create "$TAG" "${{ steps.pkg.outputs.file }}" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "RetroBitchat $TAG" --notes-file docs/RELEASE_NOTES.md --latest
