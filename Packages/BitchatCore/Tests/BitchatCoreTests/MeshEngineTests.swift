@@ -545,6 +545,52 @@ struct MeshEngineTests {
         #expect(a.engine.unackedPrivate[bID.id] == nil)   // accusé : plus rien à renvoyer
     }
 
+    @Test func unacknowledgedPrivateFileIsResentAfterSilence() throws {
+        let net = SimNetwork(linkLimit: 182)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        let bID = b.engine.identity.peerID
+        _ = a.engine.sendPrivateMessage("salut", to: bID); net.run()
+
+        // Le vocal part, mais la fin du train se perd (lien fermé juste après) ; même session.
+        net.links.removeAll()
+        let voice = CCRandom.bytes(6_000)
+        let sent = try #require(a.engine.sendPrivateFile(voice, fileName: "voice_\(UUID().uuidString).m4a",
+                                                         mimeType: "audio/mp4", to: bID))
+        net.run()
+        net.connect("A", "B")
+        let start = Date()
+        a.engine.retryStalledHandshakes(now: start.addingTimeInterval(10)); net.run()
+        #expect(a.engine.unackedPrivate[bID.id]?.first?.sends == 1)        // trop tôt : pas de renvoi
+        a.engine.retryStalledHandshakes(now: start.addingTimeInterval(60)); net.run()
+
+        let got = b.events.compactMap { e -> MeshFile? in if case .file(let f) = e { return f } else { return nil } }
+        #expect(got.map(\.id) == [sent.id])
+        #expect(got.first?.content == voice)
+        #expect(a.engine.unackedPrivate[bID.id] == nil)
+    }
+
+    @Test func unknownUUIDAckAcknowledgesOldestPendingFile() throws {
+        let net = SimNetwork(linkLimit: 512)
+        let a = net.add("A"), b = net.add("B")
+        net.connect("A", "B")
+        a.engine.sendAnnounce(); b.engine.sendAnnounce(); net.run()
+        let aID = a.engine.identity.peerID, bID = b.engine.identity.peerID
+        _ = a.engine.sendPrivateMessage("salut", to: bID); net.run()
+
+        net.links.removeAll()
+        _ = try #require(a.engine.sendPrivateFile(CCRandom.bytes(3_000), fileName: "img_\(UUID().uuidString).jpg",
+                                                  mimeType: "image/jpeg", to: bID))
+        net.run()
+        #expect(a.engine.unackedPrivate[bID.id]?.count == 1)
+        net.connect("A", "B")
+        // Comme l'officiel de l'App Store : accusé avec un UUID à lui.
+        let ack = NoisePayload(type: .delivered, data: Data(UUID().uuidString.utf8)).encode()
+        _ = b.engine.deliverPrivatePayload(ack, messageID: nil, to: aID, now: Date()); net.run()
+        #expect(a.engine.unackedPrivate[bID.id] == nil)
+    }
+
     @Test func encryptedPacketWithoutSessionTriggersHandshake() throws {
         let net = SimNetwork(linkLimit: 182)
         let a = net.add("A"), b = net.add("B")

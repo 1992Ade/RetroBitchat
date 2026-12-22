@@ -20,6 +20,13 @@ struct UnackedPrivate {
     /// Session qui l'a chiffrée la dernière fois.
     var session: ObjectIdentifier
     var sends: Int
+    var lastSent: Date
+
+    var isFile: Bool { payload.first == NoisePayloadType.privateFile.rawValue }
+
+    /// Silence après lequel un fichier sans accusé est renvoyé : 45 s plus
+    /// 1 s par Ko, le temps que le train de fragments passe (lien de 182 o).
+    var retryDelay: TimeInterval { 45 + Double(payload.count) / 1000 }
 }
 
 extension MeshEngine {
@@ -96,7 +103,7 @@ extension MeshEngine {
             $0.id != id && now.timeIntervalSince($0.firstSent) < Self.unackedLifetime
         }
         list.append(UnackedPrivate(id: id, payload: payload, firstSent: now,
-                                   session: ObjectIdentifier(session), sends: 1))
+                                   session: ObjectIdentifier(session), sends: 1, lastSent: now))
         while list.count > Self.maxUnackedPerPeer
                 || (list.count > 1 && list.reduce(0, { $0 + $1.payload.count }) > Self.maxUnackedBytesPerPeer) {
             list.removeFirst()
@@ -104,10 +111,49 @@ extension MeshEngine {
         unackedPrivate[key] = list
     }
 
-    private func acknowledge(_ id: String, from key: String) {
-        guard var list = unackedPrivate[key] else { return }
-        list.removeAll { $0.id == id }
+    /// Retourne l'identifiant du fichier accusé par un UUID inconnu, s'il y en a un.
+    @discardableResult
+    private func acknowledge(_ id: String, from key: String) -> String? {
+        guard var list = unackedPrivate[key] else { return nil }
+        var matched: String?
+        if list.contains(where: { $0.id == id }) {
+            list.removeAll { $0.id == id }
+        } else if !id.hasPrefix("media-"), let oldest = list.firstIndex(where: { $0.isFile }) {
+            // L'officiel de l'App Store accuse parfois un fichier privé avec un
+            // UUID à lui, pas avec l'identifiant stable « media-… ». Nos messages
+            // texte ont des UUID connus : un UUID inconnu accuse donc notre plus
+            // ancien fichier en attente.
+            MeshDiagnostics.shared.log("✓ accusé \(id.prefix(10)) rapporté au fichier \(list[oldest].id.prefix(14))")
+            matched = list[oldest].id
+            list.remove(at: oldest)
+        }
         unackedPrivate[key] = list.isEmpty ? nil : list
+        return matched
+    }
+
+    /// Fichier privé parti sans accusé : la fin du train a pu se perdre (lien
+    /// fermé juste après, vu le 22/12 avec un vocal). L'officiel renvoie lui
+    /// aussi le fichier entier après reconnexion ; il ignore les doublons.
+    func retryUnackedFiles(now: Date) {
+        for (key, var list) in unackedPrivate {
+            guard let session = sessions[key], session.isEstablished, !session.isStale(now: now) else { continue }
+            let current = ObjectIdentifier(session)
+            let peerID = PeerID(str: key)
+            var changed = false
+            for i in list.indices where list[i].isFile
+                && list[i].sends < Self.maxPrivateSends
+                && now.timeIntervalSince(list[i].firstSent) < Self.unackedLifetime
+                && now.timeIntervalSince(list[i].lastSent) >= list[i].retryDelay {
+                guard sendEncrypted(list[i].payload, with: session, to: peerID, now: now) else { continue }
+                list[i].session = current
+                list[i].sends += 1
+                list[i].lastSent = now
+                changed = true
+                MeshDiagnostics.shared.log("↻ fichier sans accusé depuis \(Int(list[i].retryDelay)) s, renvoi vers \(key.prefix(8)) (envoi \(list[i].sends)/\(Self.maxPrivateSends))")
+                break // un fichier à la fois : pas deux trains en même temps
+            }
+            if changed { unackedPrivate[key] = list }
+        }
     }
 
     /// Nouvelle session : ce qui a été chiffré avec l'ancienne et n'a pas été
@@ -123,6 +169,7 @@ extension MeshEngine {
             guard sendEncrypted(list[i].payload, with: session, to: peerID, now: now) else { continue }
             list[i].session = current
             list[i].sends += 1
+            list[i].lastSent = now
             let kind = list[i].payload.first == NoisePayloadType.privateFile.rawValue ? "fichier" : "message"
             MeshDiagnostics.shared.log("↻ renvoi \(kind) non accusé vers \(key.prefix(8)) (envoi \(list[i].sends)/\(Self.maxPrivateSends))")
         }
@@ -201,6 +248,7 @@ extension MeshEngine {
 
     /// Relance les poignées de main bloquées (à appeler périodiquement).
     public func retryStalledHandshakes(now: Date = Date()) {
+        retryUnackedFiles(now: now)
         for (key, session) in sessions where session.isStale(now: now) {
             sessions[key] = nil
             guard let queued = pendingPrivate[key], !queued.isEmpty else { continue }
@@ -316,8 +364,8 @@ extension MeshEngine {
         case .delivered?:
             if let id = String(data: payload.data, encoding: .utf8) {
                 MeshDiagnostics.shared.log("✓ accusé « reçu » de \(sender.id.prefix(8)) pour \(id.hasPrefix("media-") ? "photo/vocal" : "message") \(id.prefix(10))")
-                acknowledge(id, from: sender.id)
-                delegate?.meshEngine(self, didProduce: .deliveryUpdate(messageID: id, peerID: sender, state: .delivered))
+                let file = acknowledge(id, from: sender.id)
+                delegate?.meshEngine(self, didProduce: .deliveryUpdate(messageID: file ?? id, peerID: sender, state: .delivered))
             }
         case .readReceipt?:
             if let id = String(data: payload.data, encoding: .utf8) {
