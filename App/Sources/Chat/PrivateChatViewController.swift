@@ -47,6 +47,7 @@ final class PrivateChatViewController: UIViewController {
         tableView.dataSource = self
         tableView.delegate = self
         tableView.separatorStyle = .none
+        tableView.backgroundColor = ChatStyle.background
         tableView.keyboardDismissMode = .interactive
         tableView.estimatedRowHeight = 44
         tableView.rowHeight = UITableView.automaticDimension
@@ -140,12 +141,13 @@ extension PrivateChatViewController: UITableViewDataSource, UITableViewDelegate 
         case .privateText(let m):
             cell.configure(sender: m.isOwn ? MeshService.shared.nickname : m.peerNickname,
                            text: m.text, time: timeFormatter.string(from: m.timestamp),
-                           isOwn: m.isOwn, suffix: m.isOwn ? Self.label(for: m.state) : nil)
+                           isOwn: m.isOwn, suffix: m.isOwn ? Self.label(for: m.state) : nil,
+                           showSender: false)
         case .file(let f):
-            cell.configure(sender: f.isOwn ? MeshService.shared.nickname : f.senderNickname,
-                           text: MediaStore.describe(f), time: timeFormatter.string(from: f.timestamp),
-                           isOwn: f.isOwn,
-                           suffix: f.isOwn ? Self.label(for: MeshService.shared.fileDelivery[f.id] ?? .sent) : nil)
+            cell.configure(file: f, sender: f.isOwn ? MeshService.shared.nickname : f.senderNickname,
+                           time: timeFormatter.string(from: f.timestamp),
+                           suffix: f.isOwn ? Self.label(for: MeshService.shared.fileDelivery[f.id] ?? .sent) : nil,
+                           showSender: false)
         case .publicText: break
         }
         return cell

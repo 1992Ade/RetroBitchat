@@ -69,6 +69,7 @@ final class PublicChatViewController: UIViewController {
         tableView.dataSource = self
         tableView.delegate = self
         tableView.separatorStyle = .none
+        tableView.backgroundColor = ChatStyle.background
         tableView.keyboardDismissMode = .interactive
         tableView.estimatedRowHeight = 44
         tableView.rowHeight = UITableView.automaticDimension
@@ -180,8 +181,8 @@ extension PublicChatViewController: UITableViewDataSource, UITableViewDelegate {
         case .publicText(let message):
             cell.configure(with: message, time: timeFormatter.string(from: message.timestamp))
         case .file(let f):
-            cell.configure(sender: f.senderNickname, text: MediaStore.describe(f),
-                           time: timeFormatter.string(from: f.timestamp), isOwn: f.isOwn, suffix: nil)
+            cell.configure(file: f, sender: f.senderNickname,
+                           time: timeFormatter.string(from: f.timestamp), suffix: nil)
         case .privateText: break
         }
         return cell
@@ -190,50 +191,6 @@ extension PublicChatViewController: UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if case .file(let f) = rows[indexPath.row] { MediaPresenter.open(f, from: self) }
-    }
-}
-
-// MARK: - Cellule
-
-final class MessageCell: UITableViewCell {
-    static let reuseID = "message"
-    private let body = UILabel()
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        selectionStyle = .none
-        body.numberOfLines = 0
-        body.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(body)
-        NSLayoutConstraint.activate([
-            body.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-            body.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            body.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
-
-    func configure(with message: MeshPublicMessage, time: String) {
-        configure(sender: message.senderNickname, text: message.text, time: time,
-                  isOwn: message.isOwn, suffix: nil)
-    }
-
-    func configure(sender: String, text body: String, time: String, isOwn: Bool, suffix: String?) {
-        let text = NSMutableAttributedString()
-        text.append(NSAttributedString(string: "[\(time)] ", attributes: [
-            .font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.gray]))
-        let nameColor = isOwn ? UIColor(red: 0.0, green: 0.55, blue: 0.3, alpha: 1) : UIColor.systemBlue
-        text.append(NSAttributedString(string: "<\(sender)> ", attributes: [
-            .font: UIFont.boldSystemFont(ofSize: 15), .foregroundColor: nameColor]))
-        text.append(NSAttributedString(string: body, attributes: [
-            .font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.black]))
-        if let suffix = suffix {
-            text.append(NSAttributedString(string: "  " + suffix, attributes: [
-                .font: UIFont.systemFont(ofSize: 11), .foregroundColor: UIColor.gray]))
-        }
-        self.body.attributedText = text
     }
 }
 

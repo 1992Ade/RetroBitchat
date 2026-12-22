@@ -64,20 +64,15 @@ enum MediaStore {
     }
 }
 
-/// Lecture d'un vocal ou affichage d'une photo depuis n'importe quel écran.
+/// Toucher une bulle : photo en plein écran, vocal lu ou mis en pause.
 enum MediaPresenter {
-    private static var player: AVAudioPlayer?
-
     static func open(_ file: MeshFile, from controller: UIViewController) {
         let url = MediaStore.save(file)
         if file.isImage, let image = UIImage(contentsOfFile: url.path) {
             controller.present(UINavigationController(rootViewController: ImageViewerController(image: image)),
                                animated: true)
         } else if file.isAudio {
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-            try? AVAudioSession.sharedInstance().setActive(true)
-            player = try? AVAudioPlayer(contentsOf: url)
-            player?.play()
+            VoicePlayback.shared.toggle(file)
         } else {
             let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
             controller.present(share, animated: true)
